@@ -305,6 +305,7 @@ mindmap
 │   ├── train_collision_model.py        # LightGBM 3-class training + report
 │   ├── eval_occupancy.py               # Occupancy accuracy / F1 / count error vs hand labels (rule, cnn, fusion)
 │   ├── eval_tracking.py                # MOTA, IDF1, ID switches vs a CVAT MOT 1.1 ground truth
+│   ├── eval_id_stability.py            # Do parked cars keep one ID? (uses the occupancy labels)
 │   ├── baseline_ultralytics_parking.py # Ultralytics ParkingManagement baseline for comparison
 │   └── download_models.py              # Fetch aerial detectors from Hugging Face
 │
@@ -900,7 +901,9 @@ Unlabelled cars count as false positives: label all of them, or limit the range 
 - [ ] Retrain the slot classifier on PKLot + CNRPark with a **held-out parking lot** for validation
 - [x] Evaluation tooling: occupancy (accuracy, F1, count error) and tracking (MOTA, IDF1) + CI with 46 tests
 - [x] Hand-labelled occupancy on both videos: drone 99.8 %, commercial lot 81.3 % → 87.2 % with far-band tiling ([📊 Results](#-results))
+- [x] Label-free ID stability of parked cars (79–89 % keep one ID)
 - [ ] Tracking ground truth (CVAT) for MOTA / IDF1 numbers
+- [ ] Keep parked-car IDs through missed detections (worst bays: 10–18 IDs in a 15 s clip)
 - [ ] Commercial lot back row: occlusion between packed parked cars
 - [ ] Port dwell time, tripwires and collision alerts onto the new base
 - [ ] Real-footage demo GIF in this README
@@ -938,6 +941,21 @@ What the numbers say:
   rules); the rules mode stays the default.
 - The slot map covers 136 slots after 63 were added by hand with [`tools/edit_slots.py`](tools/edit_slots.py);
   the 73 automatic ones only existed where the detector already saw cars, which hid the far-row problem.
+
+**Tracking: do parked cars keep one ID?** Full MOTA / IDF1 needs every car boxed in CVAT
+(not done yet). Without it, [`tools/eval_id_stability.py`](tools/eval_id_stability.py) uses the occupancy
+labels: a slot occupied in every labelled frame holds the same parked car, so each extra ID it gets is a
+broken track.
+
+| Video | Parked cars | Kept one ID | IDs per car | ID switches / car / min |
+|---|---|---|---|---|
+| Drone | 178 | 89.3 % | 1.85 | 6.5 |
+| Commercial lot, no tiles | 24 | 87.5 % | 1.79 | 13.1 |
+| Commercial lot, with tiles | 24 | 79.2 % | 1.92 | 23.4 |
+
+Tiling breaks the track of 2 more of the 24 cars; occupancy and dwell time are measured per slot and
+are not affected. The worst cases (e.g. 11 IDs in one bay, 10–18 for a few drone cars) appear with or
+without tiles: re-identification of parked cars after a missed detection is the next tracking task.
 
 To reproduce: `python tools/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv`
 (add `--far-band off` for the "before" row).

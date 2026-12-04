@@ -1,0 +1,145 @@
+{
+  "settings": {
+    "video": "14292633_3840_2160_30fps.mp4",
+    "config": "configs/commercial_parking_zones.json",
+    "oblique": true,
+    "imgsz": 1280,
+    "far_band": [
+      0.27,
+      0.52
+    ],
+    "aerial": false,
+    "model": "yolov8n-seg.pt",
+    "conf": 0.25
+  },
+  "labels": "data/gt/r1_occupancy.csv",
+  "fps": 2.8783316301544875,
+  "parked_slots": 24,
+  "never_tracked": 0,
+  "single_id_share": 0.7916666666666666,
+  "mean_ids_per_car": 1.9166666666666667,
+  "switches_per_car_per_min": 23.436279360449976,
+  "mean_coverage": 1.0,
+  "per_slot": {
+    "4": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "10": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "16": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "20": {
+      "distinct_ids": 6,
+      "switches": 9,
+      "coverage": 1.0
+    },
+    "21": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "22": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "23": {
+      "distinct_ids": 2,
+      "switches": 6,
+      "coverage": 1.0
+    },
+    "35": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "38": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "39": {
+      "distinct_ids": 4,
+      "switches": 22,
+      "coverage": 1.0
+    },
+    "40": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "41": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "42": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "43": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "44": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "45": {
+      "distinct_ids": 11,
+      "switches": 19,
+      "coverage": 1.0
+    },
+    "47": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "48": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "49": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "50": {
+      "distinct_ids": 4,
+      "switches": 10,
+      "coverage": 1.0
+    },
+    "65": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "68": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "69": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    },
+    "70": {
+      "distinct_ids": 1,
+      "switches": 0,
+      "coverage": 1.0
+    }
+  }
+}
