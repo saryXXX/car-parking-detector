@@ -17,6 +17,7 @@ import winsound
 
 from src import model_cache, replay_cache
 from src.pipeline import FramePipeline
+from src.presets import VIDEO_PRESETS
 from src.spatial_engine import SpatialEngine
 from src.tracker import VehicleTracker
 from src.video_io import FrameReader, read_frame_at
@@ -90,19 +91,7 @@ EPISODES = [
         "genres": ["Real footage", "Moving camera", "GMC"],
         "desc": "Handheld 4K footage of a commercial lot. Global motion compensation keeps "
                 "the slot map pinned to the ground while YOLO tracks every car.",
-        "video": "14292633_3840_2160_30fps.mp4",
-        # commercial_parking_slots.json was calibrated at the native 3840x2160 resolution
-        # while the app always runs tracking/matching on a 1280x720 downscale -- its slot
-        # polygons sit entirely outside that frame (3x too large), so every slot read as
-        # permanently out-of-view/empty. commercial_parking_zones.json is the correct,
-        # zone-aware calibration. Slots A1-A9 / B1-B9 are traced from the painted bay lines
-        # (Hough), C1 is the white SUV by the kerb, P1-P54 are the other parked cars found by
-        # tools/auto_slots_oblique.py.
-        "config": "configs/commercial_parking_zones.json",
-        # Camera looks across the lot: slot / contact tests use each car's ground band.
-        "oblique": True,
-        # Far rows are 30-40 px cars: YOLO at 640 sees ~38 cars per frame, at 1280 ~69.
-        "imgsz": 1280,
+        **VIDEO_PRESETS["r1"],  # video, slot config, oblique mode, imgsz (src/presets.py)
     },
     {
         "id": "r2", "badge": "4K", "kicker": "Real footage",
@@ -111,15 +100,7 @@ EPISODES = [
         "genres": ["Real footage", "Drone", "235 slots"],
         "desc": "A 90° top-down drone pass over a 235-slot lot. Occupancy for every "
                 "single slot, seen from above.",
-        "video": "4196207-uhd_3840_2160_24fps.mp4",
-        # Hand-drawn drone_parking_lot.json was misaligned (polygons spanning 1.5-2 real
-        # spaces, 141 of ~260 slots). This one is generated from the parked cars by
-        # tools/auto_slots_from_detections.py.
-        "config": "configs/drone_parking_lot_auto.json",
-        # Top-down cars are invisible to COCO YOLO -> aerial-trained detector (falls back to
-        # tiled COCO detection if the weights are missing, see src/aerial_detector.py).
-        "aerial": True,
-        "model": "models/geotrax_yolov8s_1920.pt",
+        **VIDEO_PRESETS["r2"],  # video, slot config, aerial detector (src/presets.py)
     },
     {
         "id": "upload", "badge": "", "kicker": "Bring your own", "icon": "📁",

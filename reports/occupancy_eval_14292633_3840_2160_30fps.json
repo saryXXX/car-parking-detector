@@ -1,0 +1,479 @@
+{
+  "settings": {
+    "video": "14292633_3840_2160_30fps.mp4",
+    "config": "configs/commercial_parking_zones.json",
+    "oblique": true,
+    "imgsz": 1280,
+    "aerial": false,
+    "model": "yolov8n-seg.pt",
+    "conf": 0.25
+  },
+  "labels": "data/gt/r1_occupancy.csv",
+  "results": [
+    {
+      "n": 815,
+      "tp": 390,
+      "tn": 273,
+      "fp": 6,
+      "fn": 146,
+      "accuracy": 0.8134969325153374,
+      "precision": 0.9848484848484849,
+      "recall": 0.7276119402985075,
+      "f1": 0.8369098712446352,
+      "skipped_not_visible": 0,
+      "count_error": {
+        "mae": 17.5,
+        "max_abs": 26.0,
+        "bias": -17.5
+      },
+      "per_frame": [
+        {
+          "frame": 0,
+          "gt_occupied": 72,
+          "pred_occupied": 59
+        },
+        {
+          "frame": 30,
+          "gt_occupied": 44,
+          "pred_occupied": 41
+        },
+        {
+          "frame": 60,
+          "gt_occupied": 67,
+          "pred_occupied": 46
+        },
+        {
+          "frame": 90,
+          "gt_occupied": 76,
+          "pred_occupied": 50
+        },
+        {
+          "frame": 120,
+          "gt_occupied": 75,
+          "pred_occupied": 53
+        },
+        {
+          "frame": 150,
+          "gt_occupied": 72,
+          "pred_occupied": 53
+        },
+        {
+          "frame": 180,
+          "gt_occupied": 67,
+          "pred_occupied": 50
+        },
+        {
+          "frame": 210,
+          "gt_occupied": 63,
+          "pred_occupied": 44
+        }
+      ],
+      "worst_slots": [
+        {
+          "slot_id": 99,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 100,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 101,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 102,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 105,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 109,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 111,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 91,
+          "n": 6,
+          "fp": 0,
+          "fn": 6
+        },
+        {
+          "slot_id": 92,
+          "n": 7,
+          "fp": 0,
+          "fn": 6
+        },
+        {
+          "slot_id": 94,
+          "n": 7,
+          "fp": 0,
+          "fn": 6
+        },
+        {
+          "slot_id": 103,
+          "n": 7,
+          "fp": 0,
+          "fn": 6
+        },
+        {
+          "slot_id": 110,
+          "n": 7,
+          "fp": 0,
+          "fn": 6
+        },
+        {
+          "slot_id": 24,
+          "n": 7,
+          "fp": 0,
+          "fn": 6
+        },
+        {
+          "slot_id": 93,
+          "n": 6,
+          "fp": 0,
+          "fn": 5
+        },
+        {
+          "slot_id": 95,
+          "n": 7,
+          "fp": 0,
+          "fn": 5
+        }
+      ],
+      "mode": "rule",
+      "frames_processed": 211,
+      "pipeline_fps": 4.935200039925067,
+      "flips_per_slot_per_min": 2.3185623966220565
+    },
+    {
+      "n": 815,
+      "tp": 234,
+      "tn": 255,
+      "fp": 24,
+      "fn": 302,
+      "accuracy": 0.6,
+      "precision": 0.9069767441860465,
+      "recall": 0.43656716417910446,
+      "f1": 0.5894206549118387,
+      "skipped_not_visible": 0,
+      "count_error": {
+        "mae": 34.75,
+        "max_abs": 43.0,
+        "bias": -34.75
+      },
+      "per_frame": [
+        {
+          "frame": 0,
+          "gt_occupied": 72,
+          "pred_occupied": 35
+        },
+        {
+          "frame": 30,
+          "gt_occupied": 44,
+          "pred_occupied": 18
+        },
+        {
+          "frame": 60,
+          "gt_occupied": 67,
+          "pred_occupied": 28
+        },
+        {
+          "frame": 90,
+          "gt_occupied": 76,
+          "pred_occupied": 33
+        },
+        {
+          "frame": 120,
+          "gt_occupied": 75,
+          "pred_occupied": 34
+        },
+        {
+          "frame": 150,
+          "gt_occupied": 72,
+          "pred_occupied": 36
+        },
+        {
+          "frame": 180,
+          "gt_occupied": 67,
+          "pred_occupied": 38
+        },
+        {
+          "frame": 210,
+          "gt_occupied": 63,
+          "pred_occupied": 36
+        }
+      ],
+      "worst_slots": [
+        {
+          "slot_id": 4,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 10,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 17,
+          "n": 8,
+          "fp": 8,
+          "fn": 0
+        },
+        {
+          "slot_id": 23,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 40,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 42,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 44,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 47,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 49,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 50,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 68,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 69,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 70,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 34,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 46,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        }
+      ],
+      "mode": "cnn",
+      "frames_processed": 211,
+      "pipeline_fps": 0.9331963667610216,
+      "flips_per_slot_per_min": 1.1279492740323518
+    },
+    {
+      "n": 815,
+      "tp": 212,
+      "tn": 275,
+      "fp": 4,
+      "fn": 324,
+      "accuracy": 0.5975460122699386,
+      "precision": 0.9814814814814815,
+      "recall": 0.39552238805970147,
+      "f1": 0.5638297872340425,
+      "skipped_not_visible": 0,
+      "count_error": {
+        "mae": 40.0,
+        "max_abs": 48.0,
+        "bias": -40.0
+      },
+      "per_frame": [
+        {
+          "frame": 0,
+          "gt_occupied": 72,
+          "pred_occupied": 31
+        },
+        {
+          "frame": 30,
+          "gt_occupied": 44,
+          "pred_occupied": 17
+        },
+        {
+          "frame": 60,
+          "gt_occupied": 67,
+          "pred_occupied": 24
+        },
+        {
+          "frame": 90,
+          "gt_occupied": 76,
+          "pred_occupied": 28
+        },
+        {
+          "frame": 120,
+          "gt_occupied": 75,
+          "pred_occupied": 29
+        },
+        {
+          "frame": 150,
+          "gt_occupied": 72,
+          "pred_occupied": 29
+        },
+        {
+          "frame": 180,
+          "gt_occupied": 67,
+          "pred_occupied": 30
+        },
+        {
+          "frame": 210,
+          "gt_occupied": 63,
+          "pred_occupied": 28
+        }
+      ],
+      "worst_slots": [
+        {
+          "slot_id": 4,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 22,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 23,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 40,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 42,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 44,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 47,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 49,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 50,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 68,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 69,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 70,
+          "n": 8,
+          "fp": 0,
+          "fn": 8
+        },
+        {
+          "slot_id": 10,
+          "n": 8,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 34,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        },
+        {
+          "slot_id": 46,
+          "n": 7,
+          "fp": 0,
+          "fn": 7
+        }
+      ],
+      "mode": "fusion",
+      "frames_processed": 211,
+      "pipeline_fps": 0.7454724397351615,
+      "flips_per_slot_per_min": 0.6266384855735289
+    }
+  ]
+}

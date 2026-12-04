@@ -1,0 +1,6 @@
+# Lint for real bugs only (syntax errors, undefined names, invalid comparisons) so CI
+# stays green on the existing code; style rules can be added later file by file.
+extend-exclude = ["notebooks", "runs", "datasets", "data", "output", "debug_out"]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

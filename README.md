@@ -287,17 +287,20 @@ mindmap
 │   ├── pipeline.py               #   One frame end to end; GMC runs in parallel with GPU detection
 │   ├── video_io.py               #   Background frame reader (decode + 4K→720p off the main thread)
 │   ├── model_cache.py            #   Load YOLO weights once per process + background GPU warm-up
+│   ├── presets.py                #   Per-video settings shared by the dashboard and the eval tools
+│   ├── metrics.py                #   Occupancy metrics + MOTA / IDF1 / ID switches, MOT file I/O
 │   └── replay_cache.py           #   Analyse a clip once, replay it at native fps afterwards
 │
 ├── tools/                        # 🛠️ One-off scripts: build slot maps, datasets, train, evaluate
 │   ├── auto_slots_from_detections.py   # Drone: slot map from persistent parked cars
 │   ├── auto_slots_oblique.py           # Pole camera: one ground-band slot per parked car
-│   ├── label_slots_interactive.py      # Click slots to label ground truth → labels.csv
+│   ├── label_slots_interactive.py      # Click slots (moved with the camera) to label ground truth → labels.csv
 │   ├── build_slot_dataset.py           # PKLot / folders / video → yolo-classify dataset
 │   ├── finetune_slot_classifier.py     # Adapt the slot CNN to a new camera
 │   ├── simulate_trajectories.py        # Synthetic metric car-park conflicts (shapely labels)
 │   ├── train_collision_model.py        # LightGBM 3-class training + report
-│   ├── eval_occupancy.py               # rule vs cnn vs fusion against hand labels
+│   ├── eval_occupancy.py               # Occupancy accuracy / F1 / count error vs hand labels (rule, cnn, fusion)
+│   ├── eval_tracking.py                # MOTA, IDF1, ID switches vs a CVAT MOT 1.1 ground truth
 │   ├── baseline_ultralytics_parking.py # Ultralytics ParkingManagement baseline for comparison
 │   └── download_models.py              # Fetch aerial detectors from Hugging Face
 │
@@ -639,10 +642,11 @@ flowchart TB
 
 | Script | Purpose | Key functions |
 |---|---|---|
-| `label_slots_interactive.py` | Click each slot on sampled frames to cycle *empty → occupied → skip*; writes `labels.csv` | `InteractiveLabeler.run`, `point_in_poly` |
+| `label_slots_interactive.py` | Click each slot on sampled frames to cycle *empty → occupied → skip*; slots follow the camera (same GMC as the pipeline), `A`/`E` fill the rest; writes `labels.csv` | `InteractiveLabeler.run`, `load_slots` |
 | `build_slot_dataset.py` | Builds `train/val/test × occupied/empty` crops from **PKLot XML**, pre-cropped folders, or **your video + labels**; splits by lot/session so validation is honest | `build_from_pklot_xml`, `build_from_cropped_folders`, `build_from_video`, `warp_quad`, `assign_split` |
 | `finetune_slot_classifier.py` | Continue training from the PKLot checkpoint at low LR (or from `yolo11n-cls.pt`) | `ensure_val_split`, `main` |
-| `eval_occupancy.py` | Scores **rule / cnn / fusion** against `frame,slot_id,occupied` ground truth, feeding every frame so hysteresis is realistic | `load_labels`, `run_mode` |
+| `eval_occupancy.py` | Runs the full dashboard pipeline (`--preset r1/r2`) and scores **rule / cnn / fusion** against `frame,slot_id,occupied` ground truth: accuracy, F1, occupied-count error, flicker, fps | `load_labels`, `score`, `run_mode` |
+| `eval_tracking.py` | Scores the tracker against a CVAT *MOT 1.1* export: MOTA, IDF1, ID switches, FP/FN; `--export-only` writes our tracks for pre-annotation / TrackEval | `run_tracker`, `src.metrics.mot_metrics` |
 
 </details>
 
@@ -828,11 +832,26 @@ python tools/train_collision_model.py      # → models/collision_lgbm.txt + rep
 </details>
 
 <details>
-<summary>📏 Evaluating occupancy accuracy</summary>
+<summary>📏 Measuring accuracy (occupancy & tracking)</summary>
+
+**Occupancy:** label about 10 frames per video. Slots are drawn where the pipeline sees them,
+following the camera; predictions are hidden so they can't bias you.
 
 ```bash
-python tools/eval_occupancy.py --video <video> --config <slots.json> --labels <labels> --modes rule cnn fusion
+python tools/label_slots_interactive.py --preset r2 --out data/gt/r2_occupancy.csv --every-sec 3
+python tools/eval_occupancy.py --preset r2 --labels data/gt/r2_occupancy.csv            # → reports/occupancy_eval_*.md
+python tools/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv --modes rule cnn fusion
 ```
+
+**Tracking:** box every vehicle in [CVAT](https://github.com/cvat-ai/cvat) (track mode interpolates
+parked cars), export as *MOT 1.1* in the video's native resolution.
+
+```bash
+python tools/eval_tracking.py --preset r1 --export-only     # optional: our tracks to import into CVAT and correct
+python tools/eval_tracking.py --preset r1 --gt data/gt/r1_gt.txt   # → reports/tracking_eval_*.md (MOTA, IDF1, IDSW)
+```
+
+Unlabelled cars count as false positives: label all of them, or limit the range with `--frames 0-149`.
 
 ⚠️ Always validate on a **different video / session / parking lot** than the one used for training — frames from the same clip are near-duplicates and give inflated scores.
 </details>
@@ -874,7 +893,8 @@ python tools/eval_occupancy.py --video <video> --config <slots.json> --labels <l
 - [x] Auto slot map skips gaps that cross grass islands (no more phantom empty slots)
 - [x] Whole commercial lot covered: 54 parked-car slots from `tools/auto_slots_oblique.py`, YOLO at 1280 px for the far rows
 - [ ] Retrain the slot classifier on PKLot + CNRPark with a **held-out parking lot** for validation
-- [ ] Hand-label one frame per video to measure occupancy accuracy
+- [x] Evaluation tooling: occupancy (accuracy, F1, count error) and tracking (MOTA, IDF1) + CI with 46 tests
+- [ ] Hand-label ~10 frames per video and publish the occupancy / tracking numbers
 - [ ] Port dwell time, tripwires and collision alerts onto the new base
 - [ ] Real-footage demo GIF in this README
 - [ ] Alerts export (CSV / webhook)
@@ -887,7 +907,18 @@ python tools/eval_occupancy.py --video <video> --config <slots.json> --labels <l
 pytest tests/
 ```
 
-[`tests/test_features.py`](tests/test_features.py) checks the trajectory math: head-on approach gives a finite, decreasing TTC; parallel and stationary pairs give a capped TTC; the closed-form TTC matches the direct formula; reversing is detected.
+The tests need no GPU, weights or videos; CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs them with `ruff` on Python 3.10 and 3.12 at every push.
+
+| File | Covers |
+|---|---|
+| [`test_spatial_engine.py`](tests/test_spatial_engine.py) | Occupancy hysteresis (exact hold / release frame), dropout tolerance, dwell time, out-of-view slots, straddling (stopped vs driving, top-down vs oblique sampling), mask overlap, lane obstruction, tripwire, near-miss → collision ordering, slow-creep and parked-pair silence, swept-box time-to-overlap |
+| [`test_motion_compensator.py`](tests/test_motion_compensator.py) | GMC recovers a known camera pan, accumulates 1 px/frame drift against the keyframe, survives a black frame; slot warping and out-of-view flags |
+| [`test_metrics.py`](tests/test_metrics.py) | Accuracy / F1 / count error; IoU; MOTA, IDF1, ID switches, FP/FN on hand-checked cases; MOT file round trip with 4K ↔ 720p scaling |
+| [`test_eval_occupancy.py`](tests/test_eval_occupancy.py) | Label scoring, skipped out-of-view labels |
+| [`test_replay_cache.py`](tests/test_replay_cache.py) | Record / replay round trip, abort, corrupt index, pruning, cache key invalidation |
+| [`test_features.py`](tests/test_features.py) | Trajectory math: TTC for head-on / parallel / stationary pairs, closed form, reversing |
+
+Each rule test was checked by breaking the rule on purpose and confirming the test fails.
 
 ---
 

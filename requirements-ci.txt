@@ -1,0 +1,6 @@
+# What CI needs to lint and run tests/ (no torch / ultralytics: the tests use no models).
+numpy
+opencv-python-headless>=4.8.0
+scipy>=1.10
+pytest>=7
+ruff>=0.5

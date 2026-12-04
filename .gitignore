@@ -67,3 +67,8 @@ Thumbs.db
 .claude/
 .idea/
 .vscode/
+
+# Automatic backups written by tools/edit_slots.py and during label clean-up
+configs/*.backup.json
+data/gt/*backup*.csv
+data/gt/*.before-*.csv
