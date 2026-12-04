@@ -44,8 +44,9 @@ UPLOAD_CONFIGS = sorted(
     key=lambda p: (p != "configs/commercial_parking_zones.json", p),
 ) or ["configs/parking_slots.json"]
 AUTO_LAYOUT = "🔍 Auto-detect from parked cars"
-CAMERA_VIEWS = {"Oblique / angled": "oblique", "Top-down drone": "top_down"}
+CAMERA_VIEWS = {"Auto": "auto", "Oblique / angled": "oblique", "Top-down drone": "top_down"}
 AUTO_SLOTS_DIR = Path("data/cache/auto_slots")
+AUTO_SLOTS_VERSION = 3  # bump when the builders change: cached maps are rebuilt
 AERIAL_MODEL = VIDEO_PRESETS["r2"]["model"]
 
 EPISODES = [
@@ -379,11 +380,12 @@ def render_upload_controls():
             st.session_state.upload_path = path
             st.session_state.upload_signature = signature
     view_labels = list(CAMERA_VIEWS)
-    current_view = st.session_state.get("upload_view", "oblique")
+    current_view = st.session_state.get("upload_view", "auto")
     picked = st.segmented_control(
         "Camera", view_labels, default=next(k for k, v in CAMERA_VIEWS.items() if v == current_view),
         key="upload_view_widget",
-        help="Oblique: pole camera or a drone filming at an angle. Top-down: drone looking straight down.",
+        help="Auto works it out from the first frame (sky, perspective). Oblique: pole camera or a "
+             "drone filming at an angle. Top-down: drone looking straight down.",
     )
     st.session_state.upload_view = CAMERA_VIEWS.get(picked, current_view)
     options = [AUTO_LAYOUT] + UPLOAD_CONFIGS
@@ -829,7 +831,8 @@ def run_video(path):
                      collision_weights_path if collision_mode == "ml" else None],
         conf=conf_thresh, imgsz=imgsz, aerial=episode.get("aerial", False),
         oblique=episode.get("oblique", False), occupancy=occupancy_mode, collision=collision_mode,
-        far_band=episode.get("far_band"),
+        far_band=episode.get("far_band"), ground_gmc=episode.get("ground_gmc", False),
+        anchor=episode.get("anchor_slots", False), follow_band=episode.get("follow_far_band", False),
     )
     replay = replay_cache.load(key)
     if replay is not None:
@@ -875,7 +878,10 @@ def analyse_and_record(path, key, ep_model, imgsz):
     tracker = VehicleTracker(model_name=ep_model, conf_threshold=conf_thresh,
                              aerial=episode.get("aerial", False), fps=reader.fps, imgsz=imgsz,
                              far_band=episode.get("far_band"))
-    pipe = FramePipeline(engine, tracker, ParkingVisualizer(slot_definitions=engine.slots))
+    pipe = FramePipeline(engine, tracker, ParkingVisualizer(slot_definitions=engine.slots),
+                         ground_gmc=episode.get("ground_gmc", False),
+                         anchor_slots=episode.get("anchor_slots", False),
+                         follow_far_band=episode.get("follow_far_band", False))
     slots = [(s["id"], s["name"]) for s in engine.slots]
     ui = PlayerUI(slots)
     writer = replay_cache.ReplayWriter(key, meta={"fps": reader.fps, "slots": slots,
@@ -918,7 +924,7 @@ def analyse_and_record(path, key, ep_model, imgsz):
 
 def ensure_auto_slots(path: str, view: str):
     """Slot map built from the parked cars of this video (once; cached per video + view)."""
-    sig = f"{Path(path).stem}_{os.path.getsize(path)}_{view}"
+    sig = f"{Path(path).stem}_{os.path.getsize(path)}_{view}_v{AUTO_SLOTS_VERSION}"
     out = AUTO_SLOTS_DIR / f"{sig}.json"
     if out.exists():
         return str(out)
@@ -939,7 +945,7 @@ def ensure_auto_slots(path: str, view: str):
             summary = build(path, str(out), model=model, progress=progress)
         else:
             from tools.auto_slots_oblique import build
-            summary = build(path, str(out), stride=2, progress=progress)
+            summary = build(path, str(out), stride=2, ground_gmc=True, progress=progress)
     except Exception as e:  # noqa: BLE001 -- shown to the user, who can pick another view / map
         out.unlink(missing_ok=True)
         status_placeholder.error(f"Could not build a slot map for this video: {e}. "
@@ -964,13 +970,33 @@ def upload_settings(view: str, cfg_path: str) -> dict:
     except (OSError, ValueError):
         cfg = {}
     far = cfg.get("far_band") if isinstance(cfg, dict) else None
-    return {"oblique": True, "imgsz": 1280, "far_band": tuple(far) if far else None}
+    return {"oblique": True, "imgsz": 1280, "far_band": tuple(far) if far else None,
+            "ground_gmc": True, "anchor_slots": True, "follow_far_band": True}
+
+
+def detect_view(path: str) -> str:
+    """Oblique or top-down, guessed from the first frame (cached per file)."""
+    key = f"view_guess::{path}::{os.path.getsize(path)}"
+    if key not in st.session_state:
+        from src.camera_view import guess_view_of_video
+        wait_for_models()
+        with status_placeholder, st.spinner("Detecting the camera type…"):
+            try:
+                st.session_state[key] = guess_view_of_video(path)
+            except Exception as e:  # noqa: BLE001 -- fall back to the common case
+                st.session_state[key] = {"view": "oblique", "reason": f"could not tell ({e})"}
+        g = st.session_state[key]
+        label = "angled camera" if g["view"] == "oblique" else "top-down drone"
+        st.toast(f"Camera: {label} — {g['reason']}", icon=":material/videocam:")
+    return st.session_state[key]["view"]
 
 
 def run_dashboard():
     global config_file, episode
     if episode["id"] == "upload" and video_path and os.path.exists(video_path):
-        view = st.session_state.get("upload_view", "oblique")
+        view = st.session_state.get("upload_view", "auto")
+        if view == "auto":
+            view = detect_view(video_path)
         if config_file == AUTO_LAYOUT:
             config_file = ensure_auto_slots(video_path, view)
             if config_file is None:

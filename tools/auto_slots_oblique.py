@@ -108,9 +108,81 @@ def longest_run(flags: np.ndarray) -> tuple[int, int]:
     return best
 
 
+def _axial_mean(angles: np.ndarray) -> float:
+    """Mean of undirected directions (radians, modulo pi)."""
+    return 0.5 * np.arctan2(np.sin(2 * angles).mean(), np.cos(2 * angles).mean())
+
+
+def fill_row_gaps(polys: list, max_fill: int = 4, cone_deg: float = 12.0, k_dir: int = 4,
+                  snap: float = 0.3, skip=None) -> list:
+    """Empty bays between parked cars of the same row.
+
+    Parked cars sit in straight rows (straight in the image too: perspective keeps lines) at a
+    regular spacing. Per slot: the row direction is the axial mean of the nearest-neighbour
+    directions of its `k_dir` nearest slots (one empty bay next to it cannot turn the row), the
+    pitch is its nearest-neighbour distance. Looking along the row both ways, the first slot
+    within `cone_deg` at a distance D of 1.6-(max_fill+1.4) pitches leaves round(D/p)-1 empty
+    bays -- only if D/p is within `snap` of a whole number (bays are evenly spaced, a cross
+    aisle is not). New slots copy the neighbours' shape, sized by interpolation.
+    skip(centre) -> True drops a new slot (e.g. on grass). Returns the new polygons."""
+    if len(polys) < 3:
+        return []
+    polys = [np.asarray(p, np.float32) for p in polys]
+    c = np.array([p.mean(0) for p in polys])
+    d = np.linalg.norm(c[:, None] - c[None], axis=2)
+    np.fill_diagonal(d, np.inf)
+    nn = d.argmin(1)
+    pitch = d[np.arange(len(c)), nn]
+    nn_ang = np.arctan2(*(c[nn] - c)[:, ::-1].T)
+    order = np.argsort(d, axis=1)[:, :k_dir]
+    row_ang = np.array([_axial_mean(np.append(nn_ang[order[i]], nn_ang[i])) for i in range(len(c))])
+    cos_cone = np.cos(np.radians(cone_deg))
+
+    new, done = [], set()
+    for i in range(len(c)):
+        u = np.array([np.cos(row_ang[i]), np.sin(row_ang[i])])
+        for sgn in (1.0, -1.0):
+            v = c - c[i]
+            along = (v @ u) * sgn
+            with np.errstate(invalid="ignore", divide="ignore"):
+                cosang = along / np.linalg.norm(v, axis=1)
+            cone = (along > 0) & (cosang >= cos_cone)
+            cone[i] = False
+            if not cone.any():
+                continue
+            k = int(np.where(cone, d[i], np.inf).argmin())
+            if (min(i, k), max(i, k)) in done:
+                continue
+            uk = np.array([np.cos(row_ang[k]), np.sin(row_ang[k])])
+            if abs((c[k] - c[i]) @ uk) < cos_cone * d[i, k]:
+                continue  # k's own row runs another way: i and k are not in the same row
+            p = 0.5 * (pitch[i] + pitch[k])
+            if abs(pitch[i] - pitch[k]) > 0.5 * p:
+                continue  # different spacing: not the same row
+            ratio = d[i, k] / p
+            n = int(round(ratio)) - 1
+            if ratio < 1.6 or n < 1 or n > max_fill or abs(ratio - round(ratio)) > snap:
+                continue
+            done.add((min(i, k), max(i, k)))
+            for m in range(1, n + 1):
+                t = m / (n + 1)
+                src = polys[i] if t <= 0.5 else polys[k]
+                sc = (1 - t) * np.sqrt(cv2.contourArea(polys[i])) + t * np.sqrt(cv2.contourArea(polys[k]))
+                base_sz = max(np.sqrt(cv2.contourArea(src)), 1e-6)
+                centre = (1 - t) * c[i] + t * c[k]
+                poly = (src - src.mean(0)) * (sc / base_sz) + centre
+                if skip is not None and skip(centre):
+                    continue
+                if any(poly_overlap(poly, q) > 0.1 for q in polys + new):
+                    continue
+                new.append(poly.astype(np.float32))
+    return new
+
+
 def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-seg.pt",
           conf: float = 0.25, min_still: int = 15, min_height: float | None = None, band: float = 0.3,
           max_dwell: int = 15, imgsz: int = 1280, far_band="auto", stride: int = 1,
+          ground_gmc: bool = False, fill_gaps: bool = True, painted: bool = True,
           progress=None) -> dict:
     """Build the slot map; returns a summary dict. far_band: "auto" (estimated from frame 0 on a
     larger-than-720p source), None / "off", or (top, bottom) fractions of the frame height.
@@ -131,6 +203,7 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     obs = defaultdict(list)  # id -> [(ground point f0, band polygon f0, touches_border, frame)]
     frame0, idx = None, 0
+    lined = []  # bays traced from the painted lines of frame 0 (empty ones included)
     if far_band == "off":
         far_band = None
     raw = -1
@@ -149,6 +222,11 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
         frame = cv2.resize(full, (W, H))
         if frame0 is None:
             frame0 = frame.copy()
+            if painted:
+                from tools.painted_bays import painted_bays
+                lined = [b for b in painted_bays(full, out_width=W)
+                         if not any(poly_overlap(b, p) > 0.1 for p in base_polys)]
+                print(f"[INFO] bays from painted lines: {len(lined)}")
             if far_band == "auto":
                 far_band = tracker.estimate_far_band(frame, full)
                 print(f"[INFO] far band (4K tiles): {far_band or 'not needed'}")
@@ -157,9 +235,13 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
                                          far_band=tuple(far_band))
         if min_height is None:
             min_height = 8.0 if far_band else 16.0  # tiles find far cars 8-15 px tall
-        gmc.update(frame)
+        if far_band:  # the tiled band follows the camera (drones tilt the lot out of a fixed band)
+            from src.pipeline import FramePipeline
+            tracker.far_band = FramePipeline.band_in_view(far_band, gmc.accumulated_H, H, W) or tracker.far_band
+        tracks = tracker.track(frame, full_frame=full if far_band else None)
+        gmc.update(frame, [v["bbox"] for v in tracks] if ground_gmc else None)
         Hk = gmc.accumulated_H
-        for v in tracker.track(frame, full_frame=full if far_band else None):
+        for v in tracks:
             x1, y1, x2, y2 = v["bbox"]
             if y2 - y1 < min_height or v.get("mask") is None:
                 continue
@@ -197,15 +279,37 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
         c = tuple(float(v) for v in poly.mean(0))
         if any(cv2.pointPolygonTest(z, c, False) >= 0 for z in lanes):
             continue
-        if any(poly_overlap(poly, p) > 0.1 for p in base_polys + kept):
+        if any(poly_overlap(poly, p) > 0.1 for p in base_polys + lined + kept):
             continue
         kept.append(poly)
-    print(f"[INFO] new slots: {len(kept)} (on top of {len(base_polys)} existing)")
+    print(f"[INFO] new slots: {len(kept)} (on top of {len(base_polys)} existing, {len(lined)} painted)")
+
+    empty = []
+    if fill_gaps:
+        from tools.auto_slots_from_detections import vegetation_mask
+        veg = vegetation_mask(frame0)
+
+        def on_grass(pt):
+            x, y = int(round(pt[0])), int(round(pt[1]))
+            return not (0 <= x < W and 0 <= y < H) or bool(veg[y, x])
+        # Rows of car slots only (painted bays have their own geometry); new bays must not
+        # land on a painted one either.
+        empty = [p for p in fill_row_gaps(base_polys + kept, skip=on_grass)
+                 if not any(poly_overlap(p, q) > 0.1 for q in lined)]
+        print(f"[INFO] empty bays between parked cars: {len(empty)}")
 
     slots = [dict(s) for s in base["slots"]]
+    lined.sort(key=lambda p: (round(p[:, 1].max() / 60), p[:, 0].mean()))
+    for n, poly in enumerate(lined, 1):
+        slots.append({"name": f"Slot_L{n}", "zone": "ZONE_P",
+                      "polygon": np.round(poly).astype(int).tolist(), "max_dwell_minutes": max_dwell})
     kept.sort(key=lambda p: (round(p[:, 1].max() / 60), p[:, 0].mean()))  # rough row-major order
     for n, poly in enumerate(kept, 1):
         slots.append({"name": f"Slot_P{n}", "zone": "ZONE_P",
+                      "polygon": np.round(poly).astype(int).tolist(), "max_dwell_minutes": max_dwell})
+    empty.sort(key=lambda p: (round(p[:, 1].max() / 60), p[:, 0].mean()))
+    for n, poly in enumerate(empty, 1):
+        slots.append({"name": f"Slot_E{n}", "zone": "ZONE_P",
                       "polygon": np.round(poly).astype(int).tolist(), "max_dwell_minutes": max_dwell})
     for i, s in enumerate(slots, 1):
         s["id"] = i
@@ -220,14 +324,16 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
     Path(out).write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
     prev = frame0.copy()
+    # Painted-line bays green, parked-car slots orange, gap-filled empty bays cyan, others white.
+    colours = {"Slot_L": (0, 255, 0), "Slot_P": (0, 200, 255), "Slot_E": (255, 255, 0)}
     for s in cfg["slots"]:
-        auto = s.get("zone") == "ZONE_P"
-        cv2.polylines(prev, [np.array(s["polygon"], np.int32)], True, (0, 200, 255) if auto else (0, 255, 0), 2)
+        col = colours.get(str(s.get("name", ""))[:6], (255, 255, 255))
+        cv2.polylines(prev, [np.array(s["polygon"], np.int32)], True, col, 1)
     prev_path = Path(out).with_suffix(".preview.jpg")
     cv2.imwrite(str(prev_path), prev)
     print(f"[DONE] {out}  ({len(cfg['slots'])} slots, preview: {prev_path})")
-    return {"slots": len(cfg["slots"]), "new": len(kept), "frames": idx, "far_band": far_band,
-            "preview": str(prev_path)}
+    return {"slots": len(cfg["slots"]), "new": len(kept), "painted": len(lined), "empty": len(empty),
+            "frames": idx, "far_band": far_band, "preview": str(prev_path)}
 
 
 def main():
@@ -246,11 +352,16 @@ def main():
     ap.add_argument("--far-band", default="auto",
                     help='"auto" (from frame 0), "off", or "top,bottom" fractions of the frame height')
     ap.add_argument("--stride", type=int, default=1, help="Analyse every n-th frame (2 = twice as fast)")
+    ap.add_argument("--ground-gmc", action="store_true",
+                    help="Camera motion from features around the cars only (flying drones)")
+    ap.add_argument("--no-fill-gaps", action="store_true", help="Do not add empty bays between parked cars")
+    ap.add_argument("--no-painted", action="store_true", help="Do not trace bays from painted lines")
     args = ap.parse_args()
     fb = args.far_band if args.far_band in ("auto", "off") else tuple(float(v) for v in args.far_band.split(","))
     build(args.video, args.out, base=args.base, model=args.model, conf=args.conf, min_still=args.min_still,
           min_height=args.min_height, band=args.band, max_dwell=args.max_dwell, imgsz=args.imgsz, far_band=fb,
-          stride=args.stride)
+          stride=args.stride, ground_gmc=args.ground_gmc, fill_gaps=not args.no_fill_gaps,
+          painted=not args.no_painted)
 
 
 if __name__ == "__main__":

@@ -823,18 +823,31 @@ episode and press **Play**. The first play analyses the clip (a few minutes for 
 **Your own video:**
 
 1. In the dashboard, open **Your Footage** and drop the file (`.mp4`, `.avi` or `.mov`); it is copied to `data/temp/`.
-2. Pick the **Camera**: *Oblique / angled* (pole camera, or a drone filming at an angle) or *Top-down drone*.
-3. Leave **Slot layout** on **🔍 Auto-detect from parked cars** and press **Play**. The first play builds a slot map
-   for this video from the cars that stay parked in it (1–3 min for a 15 s 4K clip, with a progress bar), saves it in
-   `data/cache/auto_slots/` and then analyses the clip; later plays reuse both.
-   On 4K footage it also picks the rows where far cars need native-resolution tiles and stores them in the map.
-4. What auto-detect cannot do: it only finds bays **that hold a car at some point in the clip** (empty rows stay
-   unmapped), may add a few false slots (rooftop units seen as cars), and on a drone that **flies** rather than
-   hovers the map can drift by 10–20 px, because the camera tracking also follows buildings and trees.
+2. Leave **Camera** on **Auto** and **Slot layout** on **🔍 Auto-detect from parked cars**, then press **Play**.
+   Nothing else to set:
+   - **Camera type.** It is guessed from the first frame: sky at the top of the image, or near cars much bigger
+     than far ones, means *angled*; otherwise it is *top-down*. A toast shows the guess and why. Pick
+     *Oblique / angled* or *Top-down drone* yourself if the guess is wrong.
+   - **Slot map.** It is built for this video and saved in `data/cache/auto_slots/`. Later plays reuse it.
+     On an angled camera the map has three kinds of slot:
+     - `Slot_P*`: bays where a car stays parked;
+     - `Slot_L*`: bays found from the **painted lines**, so empty bays are mapped too;
+     - `Slot_E*`: empty bays filled in from the gaps between parked cars in the same row.
+   - **Full and empty spots.** Every frame, each slot is marked full (red) or free (green). The header shows
+     *Places libres / Occupées*.
+   - **4K footage.** Far cars are detected with native-resolution tiles. The tiled rows are found automatically
+     and **follow the camera** as it moves. The slot map is also re-aligned on the parked cars in each frame, so it
+     stays on the bays when the drone flies.
+   - **Time.** The first play builds the map and analyses the clip: about 10 min for a 15 s 4K fly-over on a laptop
+     CPU, with a progress bar. Every later play replays at full speed.
+3. What auto-detect cannot do:
+   - Bays with faded paint that never hold a car stay unmapped.
+   - It may add a few false slots (rooftop units or cars on a roof).
+   - On a fast fly-over, about 1 parked bay in 5 is still read as free when far from the start position.
    Fix the map by clicking on the video, then pick it as the slot layout:
    `python tools/edit_slots.py --video data/temp/my_video.mp4 --config data/cache/auto_slots/<map>.json`
    (4 left clicks add a slot, right click deletes one, `S` saves; copy the file to `configs/` to keep it).
-5. "Lane blocked" alerts need a lane zone in the map (`lane_zones`); without one, real footage raises none.
+4. "Lane blocked" alerts need a lane zone in the map (`lane_zones`); without one, real footage raises none.
 
 **Live camera:** open **Live Webcam**; leave the source empty for the local webcam or paste an RTSP / HTTP stream URL.
 
