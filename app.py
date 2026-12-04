@@ -18,6 +18,8 @@ import streamlit as st
 import winsound
 
 from src import model_cache, replay_cache
+from src.incident_log import LABELS as INCIDENT_LABELS
+from src.incident_log import IncidentLog
 from src.pipeline import FramePipeline
 from src.presets import VIDEO_PRESETS
 from src.spatial_engine import SpatialEngine
@@ -444,7 +446,12 @@ def render_player(ep):
     with col_side:
         st.markdown('<div class="pw-side-title">Slot status</div>', unsafe_allow_html=True)
         table = st.empty()
-    return metrics, video, table, alerts, status, seek
+    # Separate board: one row per incident, with the cars involved and when it happened.
+    with st.container(border=True):
+        st.markdown('<div class="pw-side-title">Journal des incidents</div>', unsafe_allow_html=True)
+        board_summary = st.empty()
+        board_table = st.empty()
+    return metrics, video, table, alerts, status, seek, (board_summary, board_table)
 
 
 episode = EP_BY_ID[st.session_state.selected]
@@ -454,6 +461,7 @@ with st.empty().container():
         (
             (metric_free, metric_occ, metric_rate, metric_entries, metric_incidents),
             video_placeholder, table_placeholder, alert_placeholder, status_placeholder, seek_placeholder,
+            (board_summary_placeholder, board_table_placeholder),
         ) = render_player(episode)
     else:
         render_browse(episode)
@@ -486,17 +494,37 @@ class PlayerUI:
         self.slots = slots  # [(slot_id, name), ...]
         self._last_panel = 0.0
         self._last_alert = "unset"  # forces the first show() to draw the (empty) incident bar
+        self.log = IncidentLog()
+        self._board_version = -1
+        self._t0 = time.perf_counter()
 
-    def show(self, jpeg: bytes, rec: dict, force: bool = False):
+    def show(self, jpeg: bytes, rec: dict, force: bool = False, t: float = None):
+        """t: video time in seconds (defaults to the time since playback started)."""
         video_placeholder.image(jpeg, width="stretch")
+        self.log.update(rec, time.perf_counter() - self._t0 if t is None else t)
         now = time.perf_counter()
-        if force or now - self._last_panel >= PANEL_REFRESH_S:
+        panel_due = force or now - self._last_panel >= PANEL_REFRESH_S
+        if panel_due:
             self._last_panel = now
             self._panel(rec)
+        # New / ended incidents show at once; running durations refresh with the panel.
+        if self.log.version != self._board_version or (panel_due and self.log.active_count()):
+            self._board_version = self.log.version
+            self._board()
         alert = self._alert(rec)
         if alert != self._last_alert:
             self._last_alert = alert
             alert_placeholder.markdown(self.alert_bar(alert), unsafe_allow_html=True)
+
+    def _board(self):
+        c = self.log.counts()
+        board_summary_placeholder.caption(
+            f"**{len(self.log.incidents)}** incidents · **{self.log.active_count()}** en cours — "
+            + " · ".join(f"{label} : {c[k]}" for k, label in INCIDENT_LABELS.items()))
+        rows = self.log.rows()
+        df = pd.DataFrame(rows, columns=["#", "Début", "Fin", "Durée (s)", "Type", "Véhicules", "Places", "Statut"])
+        # Fixed height: the board grows inside its own scroll area, not the page.
+        board_table_placeholder.dataframe(df, width="stretch", height=260, hide_index=True)
 
     @staticmethod
     def alert_bar(alert) -> str:
@@ -809,7 +837,7 @@ def play_replay(replay, key):
                 time.sleep(-lag)
             elif lag > 2 / fps:  # running late: jump to the frame that is due now
                 i = min(n - 1, int((time.perf_counter() - t0) * fps))
-            ui.show(replay.frame(i), replay.records[i], force=(i == n - 1))
+            ui.show(replay.frame(i), replay.records[i], force=(i == n - 1), t=i / fps)
             i += 1
         st.info("Flux vidéo terminé.")
     finally:
@@ -847,7 +875,8 @@ def analyse_and_record(path, key, ep_model, imgsz):
             jpeg, rec = encode_jpeg(vis), replay_cache.ui_record(analytics)
             writer.add(jpeg, rec)
             done += 1
-            ui.show(jpeg, rec)
+            last_t = pos_ms / 1000.0
+            ui.show(jpeg, rec, t=last_t)
             now = time.perf_counter()
             if now - last_status >= PANEL_REFRESH_S:
                 last_status = now
@@ -856,7 +885,7 @@ def analyse_and_record(path, key, ep_model, imgsz):
                         f"the next Play replays this clip at {reader.fps:.0f} fps")
                 status_placeholder.progress(min(1.0, done / total) if total else 0.0, text=text)
         if done:
-            ui.show(jpeg, rec, force=True)
+            ui.show(jpeg, rec, force=True, t=last_t)
             writer.commit()
             status_placeholder.success(f"Analysis saved ({done} frames). Press Play again to replay it at "
                                        f"{reader.fps:.0f} fps.")
