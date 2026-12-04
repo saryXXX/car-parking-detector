@@ -72,3 +72,37 @@ def test_ground_mask_needs_enough_vehicles():
     m = g._ground_mask((360, 640), boxes, 0.5)
     assert m is not None and m[207, 60] == 255 and m[20, 600] == 0
     assert g._ground_mask((360, 640), boxes[:3], 0.5) is None   # too few cars: whole image
+
+
+def test_skewed_rows_seen_at_an_angle_are_found_and_kept_apart():
+    """Rows running diagonally to their lines (an angled view); two facing rows must give two
+    rows of convex bays, not crossed quads linking one row to the other."""
+    import cv2
+    from tools.painted_bays import painted_rows
+    img = np.full((720, 1280, 3), 70, np.uint8)
+    for row in range(2):
+        for i in range(8):
+            x0, y0 = 200 + 45 * i, 200 + 25 * i + 120 * row     # next line: 45 right, 25 down
+            cv2.line(img, (x0, y0), (x0 + 60, y0 + 6), (235, 235, 235), 3)  # lines ~horizontal
+    rows = painted_rows(img, out_width=1280, min_len_frac=0.03, max_len_frac=0.1)
+    assert len(rows) == 2 and all(len(r) == 7 for r in rows)
+    assert all(cv2.isContourConvex(b.reshape(-1, 1, 2)) for r in rows for b in r)
+
+
+def test_painted_rows_need_cars_nearby():
+    from tools.painted_bays import rows_near_cars
+    row = [np.array([[0, 0], [10, 0], [10, 20], [0, 20]], np.float32) + [10 * i, 0] for i in range(5)]
+    roof = [b + [0, 500] for b in row]
+    pts = np.array([[5, 25], [25, 25], [45, 25], [5, 505]], np.float32)  # 3 cars near row, 1 on roof
+    assert rows_near_cars([row, roof], pts, np.array([1, 2, 3, 4])) == [True, False]
+    # the same car seen 3 times counts once
+    assert rows_near_cars([row], pts[:3], np.array([1, 1, 1])) == [False]
+
+
+def test_slot_far_bigger_than_its_neighbours_is_dropped():
+    from tools.auto_slots_oblique import drop_oversized
+    sq = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], np.float32)
+    cars = [sq + [20 * i, 0] for i in range(10)]
+    roof = sq * 5 + [100, 30]
+    kept = drop_oversized(cars + [roof], [])
+    assert len(kept) == 10 and not any(np.array_equal(k, roof) for k in kept)

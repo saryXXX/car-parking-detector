@@ -108,6 +108,24 @@ def longest_run(flags: np.ndarray) -> tuple[int, int]:
     return best
 
 
+def drop_oversized(polys: list, others: list, k: int = 8, max_ratio: float = 2.5) -> list:
+    """Drop slots far bigger than the slots around them (sqrt of area > max_ratio x the median
+    of the k nearest): a roof structure or a bus taken for a parked car."""
+    every = [np.asarray(p, np.float32) for p in polys + others]
+    if len(every) <= k:
+        return polys
+    c = np.array([p.mean(0) for p in every])
+    size = np.array([np.sqrt(max(cv2.contourArea(p), 1e-6)) for p in every])
+    out = []
+    for i, p in enumerate(polys):
+        d = np.linalg.norm(c - c[i], axis=1)
+        d[i] = np.inf
+        near = np.argsort(d)[:k]
+        if size[i] <= max_ratio * np.median(size[near]):
+            out.append(p)
+    return out
+
+
 def _axial_mean(angles: np.ndarray) -> float:
     """Mean of undirected directions (radians, modulo pi)."""
     return 0.5 * np.arctan2(np.sin(2 * angles).mean(), np.cos(2 * angles).mean())
@@ -183,11 +201,13 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
           conf: float = 0.25, min_still: int = 15, min_height: float | None = None, band: float = 0.3,
           max_dwell: int = 15, imgsz: int = 1280, far_band="auto", stride: int = 1,
           ground_gmc: bool = False, fill_gaps: bool = True, painted: bool = True,
-          progress=None) -> dict:
+          paint_every_s: float = 2.0, progress=None) -> dict:
     """Build the slot map; returns a summary dict. far_band: "auto" (estimated from frame 0 on a
     larger-than-720p source), None / "off", or (top, bottom) fractions of the frame height.
     The band is saved in the config so the dashboard tracks with the same 4K tiles.
     stride: analyse every n-th frame (min_still counts analysed frames); 2 halves the time.
+    painted: trace bays from the painted lines every `paint_every_s` seconds (a moving camera
+    brings new rows into view), mapped back to frame 0.
     progress(done_frames, total_frames) is called while the video is read."""
     base = json.loads(Path(base).read_text()) if base else {"slots": []}
     if isinstance(base, list):
@@ -201,9 +221,11 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
     gmc = CameraMotionCompensator(max_features=500)
     cap = cv2.VideoCapture(video)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    paint_every = max(1, int(round(paint_every_s * (cap.get(cv2.CAP_PROP_FPS) or 25))))
     obs = defaultdict(list)  # id -> [(ground point f0, band polygon f0, touches_border, frame)]
     frame0, idx = None, 0
-    lined = []  # bays traced from the painted lines of frame 0 (empty ones included)
+    lined = []  # bays traced from the painted lines, in frame-0 coords (empty ones included)
+    lined_rows = []  # the same bays, grouped by row
     if far_band == "off":
         far_band = None
     raw = -1
@@ -222,11 +244,6 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
         frame = cv2.resize(full, (W, H))
         if frame0 is None:
             frame0 = frame.copy()
-            if painted:
-                from tools.painted_bays import painted_bays
-                lined = [b for b in painted_bays(full, out_width=W)
-                         if not any(poly_overlap(b, p) > 0.1 for p in base_polys)]
-                print(f"[INFO] bays from painted lines: {len(lined)}")
             if far_band == "auto":
                 far_band = tracker.estimate_far_band(frame, full)
                 print(f"[INFO] far band (4K tiles): {far_band or 'not needed'}")
@@ -241,6 +258,20 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
         tracks = tracker.track(frame, full_frame=full if far_band else None)
         gmc.update(frame, [v["bbox"] for v in tracks] if ground_gmc else None)
         Hk = gmc.accumulated_H
+        if painted and raw % paint_every < stride:
+            from tools.painted_bays import painted_rows
+            added = 0
+            for row in painted_rows(full, out_width=W):
+                new_row = []
+                for b in row:
+                    b0 = to_frame0(b, Hk).astype(np.float32)
+                    if not any(poly_overlap(b0, p) > 0.1 for p in base_polys + lined + new_row):
+                        new_row.append(b0)
+                if new_row:
+                    lined_rows.append(new_row)
+                    lined += new_row
+                    added += len(new_row)
+            print(f"[INFO] frame {raw}: {added} new bays from painted lines ({len(lined)} total)")
         for v in tracks:
             x1, y1, x2, y2 = v["bbox"]
             if y2 - y1 < min_height or v.get("mask") is None:
@@ -258,6 +289,17 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
     if frame0 is None:
         raise ValueError(f"cannot read video {video}")
     print(f"[INFO] {idx} frames, {len(obs)} tracks")
+
+    if lined_rows:  # drop painted rows no car came near (rooftop units, fences)
+        from tools.painted_bays import rows_near_cars
+        pts, ids = [], []
+        for tid, o in obs.items():
+            for ob in o[::3]:
+                pts.append(to_frame0(ob["g"].reshape(1, 2), ob["H"])[0])
+                ids.append(tid)
+        keep = rows_near_cars(lined_rows, np.array(pts).reshape(-1, 2), np.array(ids))
+        lined = [b for row, k in zip(lined_rows, keep) if k for b in row]
+        print(f"[INFO] painted rows kept near cars: {sum(keep)}/{len(keep)} ({len(lined)} bays)")
 
     cands = []
     # Thresholds are in video frames; with a stride they cover the same time span.
@@ -282,6 +324,7 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
         if any(poly_overlap(poly, p) > 0.1 for p in base_polys + lined + kept):
             continue
         kept.append(poly)
+    kept = drop_oversized(kept, base_polys + lined)
     print(f"[INFO] new slots: {len(kept)} (on top of {len(base_polys)} existing, {len(lined)} painted)")
 
     empty = []

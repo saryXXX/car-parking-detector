@@ -76,7 +76,7 @@ def merge_twins(seg: np.ndarray, angle_tol_deg: float = 8.0) -> np.ndarray:
 
 
 def ladders(seg: np.ndarray, min_len: float, max_len: float, angle_tol_deg: float = 8.0,
-            min_rungs: int = 4) -> List[np.ndarray]:
+            min_rungs: int = 4, max_skew: float = 1.2) -> List[np.ndarray]:
     """Groups of separator segments (each group = one row of bays), rungs in row order."""
     L = np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1])
     seg = merge_twins(seg[(L >= min_len) & (L <= max_len)])
@@ -94,7 +94,7 @@ def ladders(seg: np.ndarray, min_len: float, max_len: float, angle_tol_deg: floa
     across = np.sqrt(np.maximum(dist ** 2 - along ** 2, 0))
     Lm = np.minimum(L[:, None], L[None])
     ok = ((dang < np.radians(angle_tol_deg)) & (ratio > 0.6) & (ratio < 1 / 0.6) &
-          (across > 0.15 * Lm) & (across < 1.3 * Lm) & (along < 0.35 * Lm))
+          (across > 0.15 * Lm) & (across < 1.3 * Lm) & (along < max_skew * Lm))
     np.fill_diagonal(ok, False)
     # Keep only each segment's nearest side neighbours (one per side): stops two rows that
     # face each other from merging through the long rungs.
@@ -111,13 +111,53 @@ def ladders(seg: np.ndarray, min_len: float, max_len: float, angle_tol_deg: floa
                 pairs.add((min(i, j), max(i, j)))
     out = []
     for g in _union_find(len(seg), pairs):
-        if len(g) < min_rungs:
-            continue
-        s = seg[g]
-        m = mid[g]
-        axis = np.linalg.svd(m - m.mean(0))[2][0]  # row direction
-        out.append(s[np.argsort((m - m.mean(0)) @ axis)])
+        for row in straight_rows(mid, L, np.array(g), min_rungs):
+            s, m = seg[row], mid[row]
+            axis = np.linalg.svd(m - m.mean(0))[2][0]  # row direction
+            out.append(s[np.argsort((m - m.mean(0)) @ axis)])
     return out
+
+
+def straight_rows(mid: np.ndarray, L: np.ndarray, idx: np.ndarray, min_rungs: int,
+                  tol: float = 0.2) -> List[np.ndarray]:
+    """Split a linked group into rows whose rung midpoints lie on one straight line (a row of
+    bays stays straight under perspective). Two facing rows, or a row and a stray line, can be
+    linked when rungs are allowed to be skewed (rows seen at an angle); fitting lines one at a
+    time (RANSAC over midpoint pairs, inliers within `tol` rung lengths) separates them."""
+    rows, left = [], idx.copy()
+    while len(left) >= min_rungs:
+        m = mid[left]
+        tol_px = tol * np.median(L[left])
+        best = None
+        n = len(left)
+        pairs = [(a, b) for a in range(n) for b in range(a + 1, n)] if n <= 40 else \
+            [tuple(np.random.default_rng(len(rows)).choice(n, 2, replace=False)) for _ in range(800)]
+        for a, b in pairs:
+            d = m[b] - m[a]
+            nd = np.hypot(*d)
+            if nd < 1e-6:
+                continue
+            res = np.abs((m - m[a]) @ np.array([-d[1], d[0]]) / nd)
+            inl = res < tol_px
+            if best is None or inl.sum() > best.sum():
+                best = inl
+        if best is None or best.sum() < min_rungs:
+            break
+        rows += _split_gaps(left[best], mid, L)
+        left = left[~best]
+    return [r for r in rows if len(r) >= min_rungs]
+
+
+def _split_gaps(row: np.ndarray, mid: np.ndarray, L: np.ndarray, max_gap: float = 4.0) -> List[np.ndarray]:
+    """Cut the row where a gap is wider than `max_gap` rung lengths (two separate rows can be
+    collinear across an aisle)."""
+    m = mid[row]
+    axis = np.linalg.svd(m - m.mean(0))[2][0]
+    order = np.argsort((m - m.mean(0)) @ axis)
+    row, m = row[order], m[order]
+    gaps = np.linalg.norm(np.diff(m, axis=0), axis=1)
+    cuts = np.where(gaps > max_gap * np.median(L[row]))[0]
+    return np.split(row, cuts + 1)
 
 
 def bays_from_ladder(rungs: np.ndarray, max_split: int = 3, spacing_cv: float = 0.45) -> List[np.ndarray]:
@@ -147,15 +187,25 @@ def bays_from_ladder(rungs: np.ndarray, max_split: int = 3, spacing_cv: float = 
             t0, t1 = m / n, (m + 1) / n
             p1, p2 = a1 + (b1 - a1) * t0, a2 + (b2 - a2) * t0
             q1, q2 = a1 + (b1 - a1) * t1, a2 + (b2 - a2) * t1
-            out.append(np.array([p1, p2, q2, q1], np.float32))
+            quad = np.array([p1, p2, q2, q1], np.float32)
+            if cv2.isContourConvex(quad.reshape(-1, 1, 2)):  # crossed rungs give a bow-tie
+                out.append(quad)
     return out
 
 
-def painted_bays(frame: np.ndarray, out_width: int = 1280, min_len_frac: float = 0.006,
-                 max_len_frac: float = 0.08, region: Optional[np.ndarray] = None) -> List[np.ndarray]:
-    """Bay quads in `out_width` pixel coordinates (the pipeline frame).
+def painted_bays(frame: np.ndarray, out_width: int = 1280, **kw) -> List[np.ndarray]:
+    """Bay quads in `out_width` pixel coordinates (the pipeline frame), all rows together."""
+    return [b for row in painted_rows(frame, out_width, **kw) for b in row]
+
+
+def painted_rows(frame: np.ndarray, out_width: int = 1280, min_len_frac: float = 0.006,
+                 max_len_frac: float = 0.08, region: Optional[np.ndarray] = None,
+                 max_skew: float = 1.2) -> List[List[np.ndarray]]:
+    """Rows of bay quads in `out_width` pixel coordinates (the pipeline frame).
 
     Separator length limits are fractions of the frame width (resolution independent).
+    max_skew: how far (in line lengths) the next separator may sit along the line direction;
+    rows seen at an angle run diagonally to their separators, up to ~1 line length per bay.
     region: optional boolean mask (frame pixels) where bays may lie, e.g. below the horizon."""
     W = frame.shape[1]
     seg = paint_segments(frame)
@@ -165,13 +215,34 @@ def painted_bays(frame: np.ndarray, out_width: int = 1280, min_len_frac: float =
         inside = region[np.clip(mid[:, 1], 0, h - 1), np.clip(mid[:, 0], 0, w - 1)]
         seg = seg[inside]
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    bays = []
-    for lad in ladders(seg, min_len_frac * W, max_len_frac * W):
+    s = out_width / W
+    rows = []
+    for lad in ladders(seg, min_len_frac * W, max_len_frac * W, max_skew=max_skew):
         row = bays_from_ladder(lad)
         if row and on_asphalt(gray, row):
-            bays += row
-    s = out_width / W
-    return [b * s for b in bays]
+            rows.append([b * s for b in row])
+    return rows
+
+
+def rows_near_cars(rows: List[List[np.ndarray]], car_points: np.ndarray, car_ids: np.ndarray,
+                   min_cars: int = 3, reach: float = 1.0) -> List[bool]:
+    """Keep a row only where cars were seen: at least `min_cars` different tracks put a ground
+    point within `reach` bay lengths of one of its bays. Rows of rooftop units, solar panels
+    or fences look like painted ladders but no car ever drives or parks next to them."""
+    keep = []
+    for row in rows:
+        ids = set()
+        for b in row:
+            if not len(car_points):
+                break
+            sides = np.linalg.norm(np.diff(np.vstack([b, b[:1]]), axis=0), axis=1)
+            r = reach * sides.max()
+            near = np.linalg.norm(car_points - b.mean(0), axis=1) < r + sides.max() / 2
+            ids.update(car_ids[near].tolist())
+            if len(ids) >= min_cars:
+                break
+        keep.append(len(ids) >= min_cars)
+    return keep
 
 
 def on_asphalt(gray: np.ndarray, row: List[np.ndarray], max_median: int = 165) -> bool:

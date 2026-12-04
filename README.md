@@ -831,10 +831,15 @@ episode and press **Play**. The first play analyses the clip (a few minutes for 
    - **Slot map.** It is built for this video and saved in `data/cache/auto_slots/`. Later plays reuse it.
      On an angled camera the map has three kinds of slot:
      - `Slot_P*`: bays where a car stays parked;
-     - `Slot_L*`: bays found from the **painted lines**, so empty bays are mapped too;
+     - `Slot_L*`: bays found from the **painted lines**, so empty bays are mapped too. The lines are traced
+       every 2 s, so rows that only come into view as the drone moves are mapped as well. Rows can run at an
+       angle to their lines. A painted row is kept only if at least 3 different cars were seen next to it,
+       which drops rooftop units and fences;
      - `Slot_E*`: empty bays filled in from the gaps between parked cars in the same row.
    - **Full and empty spots.** Every frame, each slot is marked full (red) or free (green). The header shows
-     *Places libres / Occupées*.
+     *Places libres / Occupées*. A bay is full when a car is detected in it **or** when it doesn't look like
+     empty asphalt (the colour of the inside of each bay is compared with the lot's asphalt). This counts parked
+     cars the detector misses on a wide 4K view.
    - **4K footage.** Far cars are detected with native-resolution tiles. The tiled rows are found automatically
      and **follow the camera** as it moves. The slot map is also re-aligned on the parked cars in each frame, so it
      stays on the bays when the drone flies.
@@ -842,8 +847,9 @@ episode and press **Play**. The first play analyses the clip (a few minutes for 
      CPU, with a progress bar. Every later play replays at full speed.
 3. What auto-detect cannot do:
    - Bays with faded paint that never hold a car stay unmapped.
-   - It may add a few false slots (rooftop units or cars on a roof).
-   - On a fast fly-over, about 1 parked bay in 5 is still read as free when far from the start position.
+   - It may add a few false slots, and slots bigger than their neighbours (a roof or a bus seen as a car) are dropped.
+   - A dark oil stain or a shadow inside an empty bay can make it read full.
+   - On a fast fly-over, the map can still slip by part of a bay far from the start position.
    Fix the map by clicking on the video, then pick it as the slot layout:
    `python tools/edit_slots.py --video data/temp/my_video.mp4 --config data/cache/auto_slots/<map>.json`
    (4 left clicks add a slot, right click deletes one, `S` saves; copy the file to `configs/` to keep it).

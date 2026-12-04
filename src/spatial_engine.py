@@ -72,7 +72,7 @@ class SpatialEngine:
         self.collision_dist_threshold = collision_dist_threshold
         self.near_miss_dist_threshold = near_miss_dist_threshold
         self.fps = fps
-        assert occupancy_mode in ("rule", "cnn", "fusion")
+        assert occupancy_mode in ("rule", "cnn", "fusion", "either")
         self.occupancy_mode = occupancy_mode
         self.slot_classifier = slot_classifier
         assert collision_mode in ("rule", "ml")
@@ -283,7 +283,7 @@ class SpatialEngine:
         # Only computed when a frame is supplied and mode requires it; the classifier
         # itself caches across every_n_frames, so this stays cheap.
         p_cnn: Dict[int, float] = {}
-        if self.occupancy_mode in ("cnn", "fusion") and self.slot_classifier is not None and frame is not None:
+        if self.occupancy_mode in ("cnn", "fusion", "either") and self.slot_classifier is not None and frame is not None:
             p_cnn = self.slot_classifier.predict(frame, active_slots)
 
         instant_assignments: Dict[int, Optional[int]] = {s["id"]: None for s in active_slots}
@@ -392,6 +392,10 @@ class SpatialEngine:
                 push_value = float(is_present)
             elif self.occupancy_mode == "cnn":
                 push_value = p_cnn[sid]
+            elif self.occupancy_mode == "either":
+                # A car detected in the bay, OR the bay does not look empty (a parked car
+                # the detector missed). Used with the appearance classifier.
+                push_value = max(float(is_present), p_cnn[sid])
             else:  # fusion
                 push_value = 0.6 * p_cnn[sid] + 0.4 * float(is_present)
             self.history[sid].append(push_value)

@@ -46,7 +46,7 @@ UPLOAD_CONFIGS = sorted(
 AUTO_LAYOUT = "🔍 Auto-detect from parked cars"
 CAMERA_VIEWS = {"Auto": "auto", "Oblique / angled": "oblique", "Top-down drone": "top_down"}
 AUTO_SLOTS_DIR = Path("data/cache/auto_slots")
-AUTO_SLOTS_VERSION = 3  # bump when the builders change: cached maps are rebuilt
+AUTO_SLOTS_VERSION = 4  # bump when the builders change: cached maps are rebuilt
 AERIAL_MODEL = VIDEO_PRESETS["r2"]["model"]
 
 EPISODES = [
@@ -595,16 +595,28 @@ class PlayerUI:
         return None
 
 
+def effective_occupancy_mode() -> str:
+    """Uploaded videos without a trained slot CNN: a bay is full when a car is detected in it
+    OR it does not look like empty asphalt (cars the detector misses on wide 4K views)."""
+    if occupancy_mode == "rule" and episode.get("appearance"):
+        return "either"
+    return occupancy_mode
+
+
 def build_engine():
     slot_classifier = None
-    if occupancy_mode != "rule" and slot_weights_exist:
+    mode = effective_occupancy_mode()
+    if mode == "either":
+        from src.slot_appearance import AsphaltClassifier
+        slot_classifier = AsphaltClassifier(every_n_frames=3)
+    elif occupancy_mode != "rule" and slot_weights_exist:
         from src.slot_classifier import SlotClassifier
         slot_classifier = SlotClassifier(slot_weights_path, every_n_frames=3)
 
     # Built without a collision_model first so we can read the engine's resolved
     # px_per_metre (explicit > calibrated via src/calibrate.py --ref-metres > 75px/m
     # fallback) and hand the ML model the SAME scale, instead of each guessing separately.
-    engine = SpatialEngine(config_path=config_file, occupancy_mode=occupancy_mode,
+    engine = SpatialEngine(config_path=config_file, occupancy_mode=mode,
                            slot_classifier=slot_classifier, collision_mode=collision_mode,
                            top_down=episode.get("aerial", False),
                            oblique=episode.get("oblique", False),
@@ -830,7 +842,7 @@ def run_video(path):
         extra_files=[slot_weights_path if occupancy_mode != "rule" else None,
                      collision_weights_path if collision_mode == "ml" else None],
         conf=conf_thresh, imgsz=imgsz, aerial=episode.get("aerial", False),
-        oblique=episode.get("oblique", False), occupancy=occupancy_mode, collision=collision_mode,
+        oblique=episode.get("oblique", False), occupancy=effective_occupancy_mode(), collision=collision_mode,
         far_band=episode.get("far_band"), ground_gmc=episode.get("ground_gmc", False),
         anchor=episode.get("anchor_slots", False), follow_band=episode.get("follow_far_band", False),
     )
@@ -963,7 +975,7 @@ def ensure_auto_slots(path: str, view: str):
 def upload_settings(view: str, cfg_path: str) -> dict:
     """Tracker / engine settings for an uploaded video, like a preset does for the demos."""
     if view == "top_down":
-        return {"aerial": True, "model": AERIAL_MODEL}
+        return {"aerial": True, "model": AERIAL_MODEL, "appearance": True}
     try:
         with open(cfg_path, encoding="utf-8") as f:
             cfg = json.load(f)
@@ -971,7 +983,7 @@ def upload_settings(view: str, cfg_path: str) -> dict:
         cfg = {}
     far = cfg.get("far_band") if isinstance(cfg, dict) else None
     return {"oblique": True, "imgsz": 1280, "far_band": tuple(far) if far else None,
-            "ground_gmc": True, "anchor_slots": True, "follow_far_band": True}
+            "ground_gmc": True, "anchor_slots": True, "follow_far_band": True, "appearance": True}
 
 
 def detect_view(path: str) -> str:
