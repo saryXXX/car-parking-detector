@@ -25,6 +25,10 @@ VIDEO_PRESETS = {
         "oblique": True,
         # Far rows are 30-40 px cars: YOLO at 640 sees ~38 cars per frame, at 1280 ~69.
         "imgsz": 1280,
+        # Cars in the far rows (by the shops / hotel) are ~20x15 px at 720p and mostly missed;
+        # the tracker also runs on native-4K tiles over this band of the image (fractions of
+        # the frame height). See src/tracker.py and reports/occupancy_eval_r1_*.md.
+        "far_band": (0.27, 0.52),
     },
     "r2": {
         "video": "4196207-uhd_3840_2160_24fps.mp4",

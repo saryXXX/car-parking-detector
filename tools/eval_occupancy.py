@@ -133,7 +133,7 @@ def run_mode(cfg: Dict, labels: Labels, mode: str, weights: str) -> Dict:
         from src.slot_classifier import SlotClassifier
         classifier = SlotClassifier(weights, every_n_frames=1)
     engine = build_engine(cfg, occupancy_mode=mode, classifier=classifier)
-    reader = FrameReader(cfg["video"])
+    reader = FrameReader(cfg["video"], keep_full=bool(cfg.get("far_band")))
     if not reader.isOpened():
         sys.exit(f"error: cannot open {cfg['video']}")
     tracker = build_tracker(cfg, fps=reader.fps)
@@ -148,7 +148,7 @@ def run_mode(cfg: Dict, labels: Labels, mode: str, weights: str) -> Dict:
             ok, frame, pos_ms = reader.read()
             if not ok:
                 break
-            _, analytics, _ = pipe.process(frame, pos_ms / 1000.0)
+            _, analytics, _ = pipe.process(frame, pos_ms / 1000.0, full_frame=reader.last_full)
             straddled = {sid for a in analytics["line_straddle_alerts"] for sid in a["slot_ids"]}
             for sid, state in engine.occupancy_state.items():
                 flips += int(sid in prev and prev[sid] != state)

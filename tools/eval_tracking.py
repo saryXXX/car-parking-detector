@@ -45,7 +45,7 @@ def native_width(path: str) -> int:
 
 def run_tracker(cfg: dict, last_frame: int):
     from src.video_io import FrameReader
-    reader = FrameReader(cfg["video"])
+    reader = FrameReader(cfg["video"], keep_full=bool(cfg.get("far_band")))
     if not reader.isOpened():
         sys.exit(f"error: cannot open {cfg['video']}")
     tracker = build_tracker(cfg, fps=reader.fps)
@@ -55,7 +55,7 @@ def run_tracker(cfg: dict, last_frame: int):
             ok, frame, _ = reader.read()
             if not ok:
                 break
-            pred[idx] = [(int(v["id"]), tuple(float(c) for c in v["bbox"])) for v in tracker.track(frame)]
+            pred[idx] = [(int(v["id"]), tuple(float(c) for c in v["bbox"])) for v in tracker.track(frame, full_frame=reader.last_full)]
             idx += 1
     finally:
         reader.release()

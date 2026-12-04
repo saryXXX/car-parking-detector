@@ -30,6 +30,7 @@
   <a href="#-tools-reference-tools">Tools</a> •
   <a href="#-algorithms-explained">Algorithms</a> •
   <a href="#-quick-start">Quick start</a> •
+  <a href="#-results">Results</a> •
   <a href="#-roadmap">Roadmap</a>
 </p>
 
@@ -118,6 +119,8 @@ This project uses **the surveillance cameras a lot already has** (fixed or drone
 | ↔️ | Line-straddling / double-parking detection | ✅ |
 | 💥 | Near-miss & collision prediction (LightGBM on trajectories) | ✅ |
 | 🚁 | Camera-motion compensation (keyframe GMC, ~1–4 px ground error) | ✅ |
+| 🔭 | Far-band tiling: native-4K tiles for small distant cars (oblique cameras) | ✅ |
+| 📊 | Measured accuracy on hand-labelled frames ([Results](#-results)) | ✅ |
 | 🖥️ | Streamlit dashboard | ✅ |
 
 <sub>✅ working · 🚧 in progress · ⏳ planned</sub>
@@ -275,7 +278,7 @@ mindmap
 ├── requirements.txt
 │
 ├── src/                          # 🧠 Core pipeline — imported by app.py and main.py
-│   ├── tracker.py                #   YOLO detection + ByteTrack → tracks with persistent IDs (+ seg masks)
+│   ├── tracker.py                #   YOLO detection + ByteTrack → tracks with persistent IDs (+ seg masks, far-band 4K tiles)
 │   ├── aerial_detector.py        #   Detector for top-down drone footage (tiled COCO fallback / aerial weights)
 │   ├── motion_compensator.py     #   Keyframe GMC: ORB + RANSAC homography, warps slots with the camera
 │   ├── spatial_engine.py         #   Slots ↔ tracks: occupancy, hysteresis, dwell, tripwire, straddle, collisions
@@ -294,6 +297,7 @@ mindmap
 ├── tools/                        # 🛠️ One-off scripts: build slot maps, datasets, train, evaluate
 │   ├── auto_slots_from_detections.py   # Drone: slot map from persistent parked cars
 │   ├── auto_slots_oblique.py           # Pole camera: one ground-band slot per parked car
+│   ├── edit_slots.py                   # Add / delete slots on any frame of a moving-camera video
 │   ├── label_slots_interactive.py      # Click slots (moved with the camera) to label ground truth → labels.csv
 │   ├── build_slot_dataset.py           # PKLot / folders / video → yolo-classify dataset
 │   ├── finetune_slot_classifier.py     # Adapt the slot CNN to a new camera
@@ -642,6 +646,7 @@ flowchart TB
 
 | Script | Purpose | Key functions |
 |---|---|---|
+| `edit_slots.py` | Scrub a moving-camera video, click 4 corners to add a slot on whichever frame shows it best (stored in frame-0 coordinates), right-click to delete; keeps lane zones, backs up the config, never reuses ids | `SlotEditor`, `to_frame0` |
 | `label_slots_interactive.py` | Click each slot on sampled frames to cycle *empty → occupied → skip*; slots follow the camera (same GMC as the pipeline), `A`/`E` fill the rest; writes `labels.csv` | `InteractiveLabeler.run`, `load_slots` |
 | `build_slot_dataset.py` | Builds `train/val/test × occupied/empty` crops from **PKLot XML**, pre-cropped folders, or **your video + labels**; splits by lot/session so validation is honest | `build_from_pklot_xml`, `build_from_cropped_folders`, `build_from_video`, `warp_quad`, `assign_split` |
 | `finetune_slot_classifier.py` | Continue training from the PKLot checkpoint at low LR (or from `yolo11n-cls.pt`) | `ensure_val_split`, `main` |
@@ -894,10 +899,48 @@ Unlabelled cars count as false positives: label all of them, or limit the range 
 - [x] Whole commercial lot covered: 54 parked-car slots from `tools/auto_slots_oblique.py`, YOLO at 1280 px for the far rows
 - [ ] Retrain the slot classifier on PKLot + CNRPark with a **held-out parking lot** for validation
 - [x] Evaluation tooling: occupancy (accuracy, F1, count error) and tracking (MOTA, IDF1) + CI with 46 tests
-- [ ] Hand-label ~10 frames per video and publish the occupancy / tracking numbers
+- [x] Hand-labelled occupancy on both videos: drone 99.8 %, commercial lot 81.3 % → 87.2 % with far-band tiling ([📊 Results](#-results))
+- [ ] Tracking ground truth (CVAT) for MOTA / IDF1 numbers
+- [ ] Commercial lot back row: occlusion between packed parked cars
 - [ ] Port dwell time, tripwires and collision alerts onto the new base
 - [ ] Real-footage demo GIF in this README
 - [ ] Alerts export (CSV / webhook)
+
+---
+
+## 📊 Results
+
+Occupancy measured against hand-labelled frames ([`data/gt/`](data/gt/)), with the same pipeline and
+settings as the dashboard ([`tools/eval_occupancy.py`](tools/eval_occupancy.py); full reports in
+[`reports/`](reports/)). A slot counts as correct when its displayed state (occupied / free) matches the label.
+
+| Video | Labelled checks | Accuracy | Precision | Recall | Occupied-count error |
+|---|---|---|---|---|---|
+| 🚁 Drone, top-down (235 slots, 11 frames) | 2,510 | **99.8 %** | 99.7 % | 100 % | +0.55 cars / frame |
+| 🏬 Commercial lot, oblique (136 slots, 8 frames) | 815 | **87.2 %** | 98.6 % | 81.7 % | −11.5 cars / frame |
+
+**Commercial lot, step by step** (rules mode):
+
+| Change | Accuracy | Recall | Far third of the lot | Speed |
+|---|---|---|---|---|
+| `yolov8n-seg` on 720p frames | 81.3 % | 72.8 % | 61.9 % | 5.8 fps |
+| `yolov8m-seg` (3× larger model) | 83.9 % | 76.7 % | 68.6 % | 4.7 fps |
+| **`yolov8n-seg` + native-4K tiles over the far band** | **87.2 %** | **81.7 %** | **75.2 %** | 2.2 fps |
+
+What the numbers say:
+- **Near and mid-distance slots are right ~95 % of the time**; false alarms are rare on both videos
+  (6 in 2,510 and 6 in 815 checks).
+- **Far cars were the weak spot**: 92 of 115 missed occupied slots had *no detection at all* — those
+  cars are ~20×15 px at the pipeline's 720p. A bigger model barely helps; running the detector on
+  native-resolution tiles of the far band does (`far_band` in [`src/presets.py`](src/presets.py)).
+- **What is left** is mostly the back row by the shops, where parked cars hide behind each other.
+- **The CNN slot classifier does not transfer** to these cameras (60–91 % vs 87–99.8 % for the
+  rules); the rules mode stays the default.
+- The slot map covers 136 slots after 63 were added by hand with [`tools/edit_slots.py`](tools/edit_slots.py);
+  the 73 automatic ones only existed where the detector already saw cars, which hid the far-row problem.
+
+To reproduce: `python tools/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv`
+(add `--far-band off` for the "before" row).
 
 ---
 

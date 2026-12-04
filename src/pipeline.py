@@ -24,11 +24,12 @@ class FramePipeline:
         self.base_lane_zones = [dict(lz) for lz in engine.lane_zones]
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gmc")
 
-    def process(self, frame: np.ndarray, t: float, fps_display: float = 30.0
-                ) -> Tuple[np.ndarray, Dict, List[Dict]]:
+    def process(self, frame: np.ndarray, t: float, fps_display: float = 30.0,
+                full_frame: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict, List[Dict]]:
+        """full_frame: the original high-resolution frame, if the tracker tiles its far band."""
         h, w = frame.shape[:2]
         gmc_job = self._pool.submit(self.gmc.update, frame)
-        tracked = self.tracker.track(frame)          # GPU, overlaps with GMC
+        tracked = self.tracker.track(frame, full_frame=full_frame)  # GPU, overlaps with GMC
         gmc_job.result()
 
         zone_info = self.gmc.get_active_zone_info()

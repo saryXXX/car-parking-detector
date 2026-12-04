@@ -804,7 +804,7 @@ def play_replay(replay, key):
 
 
 def analyse_and_record(path, key, ep_model, imgsz):
-    reader = FrameReader(path)
+    reader = FrameReader(path, keep_full=bool(episode.get("far_band")))
     if not reader.isOpened():
         reader.release()
         st.warning("Vidéo introuvable ou illisible.")
@@ -812,7 +812,8 @@ def analyse_and_record(path, key, ep_model, imgsz):
     wait_for_models()
     engine = build_engine()
     tracker = VehicleTracker(model_name=ep_model, conf_threshold=conf_thresh,
-                             aerial=episode.get("aerial", False), fps=reader.fps, imgsz=imgsz)
+                             aerial=episode.get("aerial", False), fps=reader.fps, imgsz=imgsz,
+                             far_band=episode.get("far_band"))
     pipe = FramePipeline(engine, tracker, ParkingVisualizer(slot_definitions=engine.slots))
     slots = [(s["id"], s["name"]) for s in engine.slots]
     ui = PlayerUI(slots)
@@ -828,7 +829,8 @@ def analyse_and_record(path, key, ep_model, imgsz):
             ok, frame, pos_ms = reader.read()
             if not ok:
                 break
-            vis, analytics, _ = pipe.process(frame, video_t0 + pos_ms / 1000.0, fps_display=reader.fps)
+            vis, analytics, _ = pipe.process(frame, video_t0 + pos_ms / 1000.0, fps_display=reader.fps,
+                                             full_frame=reader.last_full)
             jpeg, rec = encode_jpeg(vis), replay_cache.ui_record(analytics)
             writer.add(jpeg, rec)
             done += 1

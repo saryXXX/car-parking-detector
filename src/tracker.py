@@ -7,9 +7,16 @@ vehicle's pixel mask polygon -- this lets SpatialEngine compute true footprint o
 against a slot polygon instead of approximating from the bounding box, which matters
 most on oblique/angled cameras where a car's bbox includes empty background corners
 that don't belong to the vehicle at all.
+
+Far-band tiling (`far_band`, oblique cameras): the pipeline works on 1280x720 frames, where
+cars in the far rows of a wide view are ~20x15 px and the detector misses them (measured on
+the commercial lot: 92 of 115 missed occupied slots had no detection at all). Given the
+original high-resolution frame, the same model also runs on native-resolution tiles across a
+horizontal band of the image; small cars found there that the full-frame pass missed are
+added, and all detections go through one ByteTrack so every car keeps a single ID.
 """
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
@@ -84,6 +91,9 @@ class VehicleTracker:
         aerial: bool = False,
         fps: float = 30.0,
         imgsz: int = 640,
+        far_band: Optional[Sequence[float]] = None,
+        tile_px: int = 640,
+        max_far_px: float = 90.0,
     ):
         self.model_name = model_name
         # Inference size. 640 on a 1280 frame halves every car; far rows of a wide oblique
@@ -100,6 +110,14 @@ class VehicleTracker:
         self.fps = fps
         self._aerial_detector = None
         self._byte_tracker = None
+        # Far-band tiling: (top, bottom) of the band as fractions of the frame height,
+        # native-resolution tile size, and the largest car (long side, pipeline pixels) a
+        # tile may add -- anything bigger is the full-frame pass's job.
+        self.far_band: Optional[Tuple[float, float]] = tuple(far_band) if far_band else None
+        self.tile_px = tile_px
+        self.max_far_px = max_far_px
+        self._tile_model = None
+        self._tile_classes: Dict[int, str] = {}
 
     def _load_aerial(self):
         if self._aerial_detector is None:
@@ -147,21 +165,146 @@ class VehicleTracker:
             # specialized classifiers (see src/slot_classifier.py), not individual vehicles.
             # Treating them as trackable vehicles produced giant per-row boxes that spanned
             # multiple slot polygons at once, which looked like (but wasn't) straddle-parking.
-            target_keywords = {"car", "motorcycle", "bus", "truck", "van", "vehicle", "automobile"}
-            self.active_vehicle_classes = {}
-            for cid, cname in self.model.names.items():
-                name_clean = str(cname).lower().strip()
-                tokens = name_clean.replace("-", " ").replace("_", " ").split()
-                if any(kw in tokens for kw in target_keywords) or name_clean in target_keywords:
-                    self.active_vehicle_classes[int(cid)] = str(cname)
-            
-            if not self.active_vehicle_classes:
-                # Modèle custom : on suit toutes les classes disponibles
-                self.active_vehicle_classes = {int(k): str(v) for k, v in self.model.names.items()}
-                
+            self.active_vehicle_classes = self.vehicle_classes(self.model.names)
             print(f"[INFO] Modele YOLO charge. Classes actives suivies : {self.active_vehicle_classes}")
 
-    def track(self, frame: np.ndarray) -> List[Dict]:
+    @staticmethod
+    def vehicle_classes(names: Dict) -> Dict[int, str]:
+        """Class ids of road vehicles in a model's label map (all classes for a custom model
+        without any vehicle label)."""
+        target_keywords = {"car", "motorcycle", "bus", "truck", "van", "vehicle", "automobile"}
+        found = {}
+        for cid, cname in names.items():
+            name_clean = str(cname).lower().strip()
+            tokens = name_clean.replace("-", " ").replace("_", " ").split()
+            if any(kw in tokens for kw in target_keywords) or name_clean in target_keywords:
+                found[int(cid)] = str(cname)
+        # Modèle custom : on suit toutes les classes disponibles
+        return found or {int(k): str(v) for k, v in names.items()}
+
+    # ------------------------------------------------------------------ far-band tiling
+    def _load_tiled(self):
+        if self._tile_model is None:
+            from ultralytics.trackers.byte_tracker import BYTETracker
+            from ultralytics.utils import IterableSimpleNamespace, YAML
+            from ultralytics.utils.checks import check_yaml
+            from src.model_cache import get_yolo
+
+            print(f"[INFO] Detection plein cadre + tuiles haute resolution (bande {self.far_band}) : {self.model_name}")
+            # "detect" role: plain predictions, tracked by our own ByteTrack below with the
+            # same settings model.track() uses.
+            self._tile_model = get_yolo(self.model_name, "detect")
+            self._tile_classes = self.vehicle_classes(self._tile_model.names)
+            self.active_vehicle_classes = self._tile_classes
+            cfg = IterableSimpleNamespace(**YAML.load(check_yaml(self.tracker_type)))
+            self._byte_tracker = BYTETracker(cfg)  # same construction as model.track()
+
+    @staticmethod
+    def _result_arrays(r, offset=(0.0, 0.0), scale: float = 1.0):
+        """(boxes xyxy, conf, cls, mask polygons) of one Ultralytics result, mapped to
+        pipeline pixels: (p + offset) * scale."""
+        n = len(r.boxes)
+        if not n:
+            return np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32), []
+        ox, oy = offset
+        boxes = (r.boxes.xyxy.cpu().numpy() + [ox, oy, ox, oy]) * scale
+        masks = [None] * n
+        if getattr(r, "masks", None) is not None:
+            full_frame = offset == (0.0, 0.0) and scale == 1.0
+            polys = mask_polygons(r.masks) if full_frame else r.masks.xy
+            masks = [((np.asarray(p) + [ox, oy]) * scale) if len(p) >= 3 else None for p in polys]
+        return (boxes.astype(np.float32), r.boxes.conf.cpu().numpy().astype(np.float32),
+                r.boxes.cls.cpu().numpy().astype(np.float32), masks)
+
+    def far_tiles(self, full_shape) -> List[Tuple[int, int]]:
+        """Top-left corners of the native-resolution tiles covering the far band."""
+        H, W = full_shape[:2]
+        t = min(self.tile_px, H, W)
+        step = max(1, int(t * 0.8))  # 20 % overlap: a car cut by one tile is whole in the next
+        y0 = min(max(0, int(self.far_band[0] * H)), H - t)
+        y1 = min(H, max(y0 + t, int(self.far_band[1] * H)))
+        ys = sorted(set(list(range(y0, max(y0 + 1, y1 - t), step)) + [y1 - t]))
+        xs = sorted(set(list(range(0, max(1, W - t), step)) + [W - t]))
+        return [(x, y) for y in ys for x in xs]
+
+    def _detect_far(self, full: np.ndarray, scale: float, common: Dict):
+        """Small cars on native-resolution far-band tiles, in pipeline pixels."""
+        import torch
+        import torchvision
+
+        H, W = full.shape[:2]
+        t = min(self.tile_px, H, W)
+        corners = self.far_tiles(full.shape)
+        results = self._tile_model([full[y:y + t, x:x + t] for x, y in corners], imgsz=t, **common)
+        tb, ts, tc, tm = [], [], [], []
+        edge = 2.0
+        for (x, y), r in zip(corners, results):
+            b, sc, c, m = self._result_arrays(r, offset=(x, y), scale=scale)
+            if not len(b):
+                continue
+            # Drop cars cut by a tile edge (unless it is the frame edge): the overlapping
+            # tile, or the full-frame pass, sees them whole.
+            nb = b / scale
+            cut = (((nb[:, 0] <= x + edge) & (x > 0)) | ((nb[:, 2] >= x + t - edge) & (x + t < W)) |
+                   ((nb[:, 1] <= y + edge) & (y > 0)) | ((nb[:, 3] >= y + t - edge) & (y + t < H)))
+            small = np.maximum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]) <= self.max_far_px
+            keep = ~cut & small
+            tb.append(b[keep])
+            ts.append(sc[keep])
+            tc.append(c[keep])
+            tm.extend(mm for mm, k in zip(m, keep) if k)
+        if not tb or not sum(len(b) for b in tb):
+            return np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32), []
+        tb, ts, tc = np.concatenate(tb), np.concatenate(ts), np.concatenate(tc)
+        k = torchvision.ops.nms(torch.from_numpy(tb), torch.from_numpy(ts), 0.5).numpy()  # tile overlaps
+        return tb[k], ts[k], tc[k], [tm[i] for i in k]
+
+    @staticmethod
+    def new_far_detections(tb: np.ndarray, fb: np.ndarray) -> np.ndarray:
+        """Mask of tile boxes NOT already found by the full-frame pass (IoU > 0.3, or the
+        tile box centre lies inside a full-frame box)."""
+        if not len(tb) or not len(fb):
+            return np.ones(len(tb), bool)
+        ix1 = np.maximum(tb[:, None, 0], fb[None, :, 0])
+        iy1 = np.maximum(tb[:, None, 1], fb[None, :, 1])
+        ix2 = np.minimum(tb[:, None, 2], fb[None, :, 2])
+        iy2 = np.minimum(tb[:, None, 3], fb[None, :, 3])
+        inter = np.clip(ix2 - ix1, 0, None) * np.clip(iy2 - iy1, 0, None)
+        area = lambda b: (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+        iou = inter / (area(tb)[:, None] + area(fb)[None, :] - inter + 1e-9)
+        cx, cy = (tb[:, 0] + tb[:, 2]) / 2, (tb[:, 1] + tb[:, 3]) / 2
+        inside = ((cx[:, None] >= fb[None, :, 0]) & (cx[:, None] <= fb[None, :, 2]) &
+                  (cy[:, None] >= fb[None, :, 1]) & (cy[:, None] <= fb[None, :, 3]))
+        return ~((iou > 0.3) | inside).any(axis=1)
+
+    def _track_tiled(self, frame: np.ndarray, full: np.ndarray) -> List[Dict]:
+        from ultralytics.engine.results import Boxes
+
+        self._load_tiled()
+        common = dict(conf=self.conf_threshold, iou=self.iou_threshold, classes=list(self._tile_classes),
+                      verbose=False)
+        fb, fs, fc, fm = self._result_arrays(self._tile_model(frame, imgsz=self.imgsz, **common)[0])
+        tb, ts, tc, tm = self._detect_far(full, frame.shape[1] / full.shape[1], common)
+        new = self.new_far_detections(tb, fb)
+        tb, ts, tc, tm = tb[new], ts[new], tc[new], [m for m, k in zip(tm, new) if k]
+
+        boxes = np.concatenate([fb, tb])
+        data = np.zeros((len(boxes), 6), np.float32)
+        if len(boxes):
+            data[:, :4], data[:, 4], data[:, 5] = boxes, np.concatenate([fs, ts]), np.concatenate([fc, tc])
+        masks = list(fm) + list(tm)
+        tracks = self._byte_tracker.update(Boxes(data, frame.shape[:2]), frame)
+        out = []
+        for row in tracks:  # x1, y1, x2, y2, id, score, cls, detection index
+            idx = int(row[-1])
+            mask = masks[idx] if 0 <= idx < len(masks) else None
+            out.append({"id": int(row[4]), "bbox": tuple(map(float, row[:4])), "conf": float(row[5]),
+                        "cls_name": self._tile_classes.get(int(row[6]), "vehicle"),
+                        "mask": mask.tolist() if mask is not None and len(mask) >= 3 else None,
+                        "far_tile": idx >= len(fb)})
+        return out
+
+    def track(self, frame: np.ndarray, full_frame: Optional[np.ndarray] = None) -> List[Dict]:
         """
         Runs YOLO + ByteTrack on a single video frame.
         
@@ -179,6 +322,9 @@ class VehicleTracker:
         """
         if self.aerial:
             return self._track_aerial(frame)
+        # Far-band tiling only pays off when the original frame is larger than the pipeline's.
+        if self.far_band and full_frame is not None and full_frame.shape[1] > frame.shape[1]:
+            return self._track_tiled(frame, full_frame)
         self.load_model()
 
         # Classes ciblées

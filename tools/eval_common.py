@@ -24,6 +24,8 @@ def add_video_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--imgsz", type=int, help="Detector input size (default: preset's, else 640)")
     ap.add_argument("--aerial", action="store_true", help="Top-down camera (drone)")
     ap.add_argument("--oblique", action="store_true", help="Oblique pole/building camera")
+    ap.add_argument("--far-band", help="Tile this band of the image at native resolution: 'TOP,BOTTOM' "
+                                       "as fractions of the height (e.g. 0.27,0.52), or 'off' (default: preset's)")
 
 
 def resolve_video_args(args: argparse.Namespace) -> dict:
@@ -36,6 +38,9 @@ def resolve_video_args(args: argparse.Namespace) -> dict:
     cfg.setdefault("model", DEFAULT_MODEL)
     cfg.setdefault("imgsz", 640)
     cfg["conf"] = args.conf
+    band = getattr(args, "far_band", None)
+    if band:
+        cfg["far_band"] = None if band.lower() == "off" else tuple(float(v) for v in band.split(","))
     if not cfg.get("video"):
         sys.exit("error: give --preset or --video")
     return cfg
@@ -44,7 +49,7 @@ def resolve_video_args(args: argparse.Namespace) -> dict:
 def build_tracker(cfg: dict, fps: float):
     from src.tracker import VehicleTracker
     return VehicleTracker(model_name=cfg["model"], conf_threshold=cfg["conf"],
-                          aerial=cfg["aerial"], fps=fps, imgsz=cfg["imgsz"])
+                          aerial=cfg["aerial"], fps=fps, imgsz=cfg["imgsz"], far_band=cfg.get("far_band"))
 
 
 def build_engine(cfg: dict, occupancy_mode: str = "rule", classifier=None):
@@ -65,5 +70,7 @@ class NullVisualizer:
 
 def describe(cfg: dict) -> str:
     flags = [k for k in ("aerial", "oblique") if cfg.get(k)]
+    if cfg.get("far_band"):
+        flags.append("far-band tiles {:.2f}-{:.2f}".format(*cfg["far_band"]))
     return (f"`{Path(cfg['video']).name}` · model `{cfg['model']}` · conf {cfg['conf']} · "
             f"imgsz {cfg['imgsz']}" + (f" · {'/'.join(flags)}" if flags else ""))

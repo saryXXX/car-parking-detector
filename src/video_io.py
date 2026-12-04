@@ -39,7 +39,11 @@ class FrameReader:
 
     _END = object()
 
-    def __init__(self, path: str, prefetch: int = 8):
+    def __init__(self, path: str, prefetch: int = 8, keep_full: bool = False):
+        """keep_full: also keep each original (un-resized) frame, exposed as `last_full`
+        after read() -- needed by the tracker's far-band tiling."""
+        self.keep_full = keep_full
+        self.last_full: Optional[np.ndarray] = None
         self.cap = cv2.VideoCapture(path)
         self.fps = self.cap.get(cv2.CAP_PROP_FPS) or 30.0
         self.frame_count = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -67,7 +71,7 @@ class FrameReader:
                 if not ok:
                     break
                 pos_ms = self.cap.get(cv2.CAP_PROP_POS_MSEC)
-                if not self._put((fit_pipeline(frame), pos_ms)):
+                if not self._put((fit_pipeline(frame), pos_ms, frame if self.keep_full else None)):
                     return
         finally:
             self._put(self._END)
@@ -77,6 +81,7 @@ class FrameReader:
         if item is self._END:
             self._q.put(item)  # keep returning end-of-stream on later calls
             return False, None, 0.0
+        self.last_full = item[2]
         return True, item[0], item[1]
 
     def release(self):

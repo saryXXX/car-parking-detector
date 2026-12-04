@@ -1,0 +1,56 @@
+"""Far-band tiling geometry and de-duplication (no model needed)."""
+
+import numpy as np
+
+from src.tracker import VehicleTracker
+
+
+def tracker(band=(0.27, 0.52)):
+    return VehicleTracker(far_band=band, tile_px=640)
+
+
+def test_tiles_cover_band_full_width_with_overlap():
+    t = tracker()
+    corners = t.far_tiles((2160, 3840))
+    ys = {y for _, y in corners}
+    xs = sorted({x for x, _ in corners})
+    # Band 583-1123 px fits in one 640 px row starting at the band top.
+    assert ys == {int(0.27 * 2160)}
+    assert xs[0] == 0 and xs[-1] == 3840 - 640
+    assert all(b - a <= 512 for a, b in zip(xs, xs[1:]))  # >= 20 % overlap
+
+
+def test_tall_band_gets_several_rows_inside_frame():
+    corners = tracker((0.1, 0.9)).far_tiles((2160, 3840))
+    ys = sorted({y for _, y in corners})
+    assert len(ys) > 1 and ys[0] == 216 and ys[-1] + 640 <= 2160
+
+
+def test_band_at_bottom_is_clamped_to_frame():
+    corners = tracker((0.9, 1.0)).far_tiles((2160, 3840))
+    assert {y for _, y in corners} == {2160 - 640}
+
+
+def test_only_detections_missed_by_full_frame_are_added():
+    full = np.array([[100, 100, 140, 120]], np.float32)
+    tiles = np.array([
+        [101, 101, 139, 119],   # same car (IoU ~0.9)
+        [125, 105, 150, 118],   # centre inside the full-frame box: part of the same car
+        [300, 100, 320, 112],   # new far car
+    ], np.float32)
+    assert VehicleTracker.new_far_detections(tiles, full).tolist() == [False, False, True]
+    assert VehicleTracker.new_far_detections(tiles, np.zeros((0, 4), np.float32)).all()
+
+
+def test_tiling_only_used_with_a_larger_original_frame():
+    t = tracker()
+    called = []
+    t._track_tiled = lambda frame, full: called.append(full.shape) or []
+    t.load_model = lambda: (_ for _ in ()).throw(RuntimeError("full-frame path"))
+    small = np.zeros((720, 1280, 3), np.uint8)
+    t.track(small, full_frame=np.zeros((2160, 3840, 3), np.uint8))
+    assert called == [(2160, 3840, 3)]
+    try:
+        t.track(small, full_frame=small)  # 720p source: nothing to gain, normal path
+    except RuntimeError as e:
+        assert "full-frame path" in str(e)
