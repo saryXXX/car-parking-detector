@@ -69,3 +69,11 @@ def test_young_track_inside_established_car_is_dropped():
     for _ in range(4):
         out = t._drop_ghosts([dict(parked), ghost])
     assert [v["id"] for v in out] == [1, 2]
+
+
+def test_far_band_estimate_skips_sources_no_larger_than_the_pipeline():
+    t = tracker()
+    t._load_tiled = lambda: (_ for _ in ()).throw(RuntimeError("must not load a model"))
+    small = np.zeros((720, 1280, 3), np.uint8)
+    assert t.estimate_far_band(small, small) is None
+    assert t.estimate_far_band(small, None) is None

@@ -823,13 +823,18 @@ episode and press **Play**. The first play analyses the clip (a few minutes for 
 **Your own video:**
 
 1. In the dashboard, open **Your Footage** and drop the file (`.mp4`, `.avi` or `.mov`); it is copied to `data/temp/`.
-2. Pick a **Slot layout**. A layout only fits the camera it was made for: with someone else's map the cars are tracked
-   and counted, but the slot states are meaningless.
-3. For a new camera, make its slot map first (next section), save it in `configs/` and it appears in the list.
-   Fix missing or wrong slots by clicking on the video:
-   `python tools/edit_slots.py --video my_video.mp4 --config configs/my_slots.json`
-   (4 left clicks add a slot, right click deletes one, `S` saves).
-4. Press **Play**.
+2. Pick the **Camera**: *Oblique / angled* (pole camera, or a drone filming at an angle) or *Top-down drone*.
+3. Leave **Slot layout** on **🔍 Auto-detect from parked cars** and press **Play**. The first play builds a slot map
+   for this video from the cars that stay parked in it (1–3 min for a 15 s 4K clip, with a progress bar), saves it in
+   `data/cache/auto_slots/` and then analyses the clip; later plays reuse both.
+   On 4K footage it also picks the rows where far cars need native-resolution tiles and stores them in the map.
+4. What auto-detect cannot do: it only finds bays **that hold a car at some point in the clip** (empty rows stay
+   unmapped), may add a few false slots (rooftop units seen as cars), and on a drone that **flies** rather than
+   hovers the map can drift by 10–20 px, because the camera tracking also follows buildings and trees.
+   Fix the map by clicking on the video, then pick it as the slot layout:
+   `python tools/edit_slots.py --video data/temp/my_video.mp4 --config data/cache/auto_slots/<map>.json`
+   (4 left clicks add a slot, right click deletes one, `S` saves; copy the file to `configs/` to keep it).
+5. "Lane blocked" alerts need a lane zone in the map (`lane_zones`); without one, real footage raises none.
 
 **Live camera:** open **Live Webcam**; leave the source empty for the local webcam or paste an RTSP / HTTP stream URL.
 

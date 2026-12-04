@@ -131,6 +131,14 @@ def test_car_stopped_outside_slots_raises_obstruction_after_threshold():
     assert results[-1]["obstruction_alerts"][0]["car_id"] == 9
 
 
+def test_real_footage_without_lane_zones_raises_no_obstruction():
+    # Simulations (no lane zones) flag any stopped car outside a slot; on real footage a
+    # parked car in a bay missing from the map is not blocking anything.
+    lane_car = [car(9, (400, 400, 480, 440))]
+    results = run(engine(obstruction_threshold_sec=1.0, lanes_required=True), [lane_car] * 40)
+    assert all(r["obstruction_alerts"] == [] for r in results)
+
+
 def test_tripwire_counts_each_car_once():
     eng = engine()
     run(eng, [[car(1, (100, 400, 130, 420))],    # contact point x = 115, before the line

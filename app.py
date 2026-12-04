@@ -6,6 +6,7 @@ and separate Near-Miss vs Actual Collision scenarios.
 """
 
 import html
+import json
 import os
 import re
 import time
@@ -42,6 +43,10 @@ UPLOAD_CONFIGS = sorted(
     (p.as_posix() for p in Path("configs").glob("*.json") if ".backup" not in p.name),
     key=lambda p: (p != "configs/commercial_parking_zones.json", p),
 ) or ["configs/parking_slots.json"]
+AUTO_LAYOUT = "🔍 Auto-detect from parked cars"
+CAMERA_VIEWS = {"Oblique / angled": "oblique", "Top-down drone": "top_down"}
+AUTO_SLOTS_DIR = Path("data/cache/auto_slots")
+AERIAL_MODEL = VIDEO_PRESETS["r2"]["model"]
 
 EPISODES = [
     {
@@ -373,9 +378,21 @@ def render_upload_controls():
                 f.write(uploaded.getbuffer())
             st.session_state.upload_path = path
             st.session_state.upload_signature = signature
-    current = st.session_state.get("upload_config", UPLOAD_CONFIGS[0])
+    view_labels = list(CAMERA_VIEWS)
+    current_view = st.session_state.get("upload_view", "oblique")
+    picked = st.segmented_control(
+        "Camera", view_labels, default=next(k for k, v in CAMERA_VIEWS.items() if v == current_view),
+        key="upload_view_widget",
+        help="Oblique: pole camera or a drone filming at an angle. Top-down: drone looking straight down.",
+    )
+    st.session_state.upload_view = CAMERA_VIEWS.get(picked, current_view)
+    options = [AUTO_LAYOUT] + UPLOAD_CONFIGS
+    current = st.session_state.get("upload_config", AUTO_LAYOUT)
     st.session_state.upload_config = st.selectbox(
-        "Slot layout", UPLOAD_CONFIGS, index=UPLOAD_CONFIGS.index(current), key="upload_config_widget"
+        "Slot layout", options, index=options.index(current) if current in options else 0,
+        key="upload_config_widget",
+        help="Auto-detect builds a slot map for THIS video from the cars that stay parked in it "
+             "(1-3 min the first time, then reused). The other maps only fit the camera they were made for.",
     )
 
 
@@ -472,7 +489,7 @@ video_path = episode.get("video")
 config_file = episode.get("config", SIM_CONFIG)
 if episode["id"] == "upload":
     video_path = st.session_state.get("upload_path")
-    config_file = st.session_state.get("upload_config", UPLOAD_CONFIGS[0])
+    config_file = st.session_state.get("upload_config", AUTO_LAYOUT)
 elif episode["id"] == "webcam":
     config_file = st.session_state.get("webcam_config", UPLOAD_CONFIGS[0])
 
@@ -588,7 +605,8 @@ def build_engine():
     engine = SpatialEngine(config_path=config_file, occupancy_mode=occupancy_mode,
                            slot_classifier=slot_classifier, collision_mode=collision_mode,
                            top_down=episode.get("aerial", False),
-                           oblique=episode.get("oblique", False))
+                           oblique=episode.get("oblique", False),
+                           lanes_required="Scénario" not in source_type)
     if collision_mode == "ml" and collision_weights_exist:
         from src.collision_model import CollisionModel
         engine.collision_model = CollisionModel(collision_weights_path,
@@ -811,6 +829,7 @@ def run_video(path):
                      collision_weights_path if collision_mode == "ml" else None],
         conf=conf_thresh, imgsz=imgsz, aerial=episode.get("aerial", False),
         oblique=episode.get("oblique", False), occupancy=occupancy_mode, collision=collision_mode,
+        far_band=episode.get("far_band"),
     )
     replay = replay_cache.load(key)
     if replay is not None:
@@ -897,8 +916,67 @@ def analyse_and_record(path, key, ep_model, imgsz):
         pipe.close()
 
 
+def ensure_auto_slots(path: str, view: str):
+    """Slot map built from the parked cars of this video (once; cached per video + view)."""
+    sig = f"{Path(path).stem}_{os.path.getsize(path)}_{view}"
+    out = AUTO_SLOTS_DIR / f"{sig}.json"
+    if out.exists():
+        return str(out)
+    wait_for_models()
+    last = [0.0]
+
+    def progress(done, total):
+        now = time.perf_counter()
+        if now - last[0] >= PANEL_REFRESH_S or done == total:
+            last[0] = now
+            status_placeholder.progress(min(1.0, done / max(total, 1)),
+                                        text=f"Detecting parking slots: frame {done}/{total} "
+                                             "(first play of this video only)")
+    try:
+        if view == "top_down":
+            from tools.auto_slots_from_detections import build
+            model = AERIAL_MODEL if os.path.exists(AERIAL_MODEL) else "yolov8n.pt"
+            summary = build(path, str(out), model=model, progress=progress)
+        else:
+            from tools.auto_slots_oblique import build
+            summary = build(path, str(out), stride=2, progress=progress)
+    except Exception as e:  # noqa: BLE001 -- shown to the user, who can pick another view / map
+        out.unlink(missing_ok=True)
+        status_placeholder.error(f"Could not build a slot map for this video: {e}. "
+                                 "Try the other camera view, or pick a slot layout.")
+        return None
+    if not summary["slots"]:
+        out.unlink(missing_ok=True)
+        status_placeholder.error("No parked cars found, so no slots could be detected. "
+                                 "Try the other camera view, or pick a slot layout.")
+        return None
+    st.toast(f"{summary['slots']} parking slots detected", icon=":material/local_parking:")
+    return str(out)
+
+
+def upload_settings(view: str, cfg_path: str) -> dict:
+    """Tracker / engine settings for an uploaded video, like a preset does for the demos."""
+    if view == "top_down":
+        return {"aerial": True, "model": AERIAL_MODEL}
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    far = cfg.get("far_band") if isinstance(cfg, dict) else None
+    return {"oblique": True, "imgsz": 1280, "far_band": tuple(far) if far else None}
+
+
 def run_dashboard():
-    if not os.path.exists(config_file):
+    global config_file, episode
+    if episode["id"] == "upload" and video_path and os.path.exists(video_path):
+        view = st.session_state.get("upload_view", "oblique")
+        if config_file == AUTO_LAYOUT:
+            config_file = ensure_auto_slots(video_path, view)
+            if config_file is None:
+                return
+        episode = {**episode, **upload_settings(view, config_file)}
+    if not config_file or not os.path.exists(config_file):
         st.error(f"Fichier de configuration '{config_file}' introuvable.")
         return
     if "Scénario" in source_type:

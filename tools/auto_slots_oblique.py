@@ -108,21 +108,16 @@ def longest_run(flags: np.ndarray) -> tuple[int, int]:
     return best
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--video", required=True)
-    ap.add_argument("--base", help="Existing config whose slots keep priority")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--model", default="yolov8n-seg.pt")
-    ap.add_argument("--conf", type=float, default=0.25)
-    ap.add_argument("--min-still", type=int, default=15, help="Frames a car must stay still")
-    ap.add_argument("--min-height", type=float, default=16, help="Ignore cars smaller than this (px)")
-    ap.add_argument("--band", type=float, default=0.3, help="Ground band, fraction of mask height")
-    ap.add_argument("--max-dwell", type=int, default=15)
-    ap.add_argument("--imgsz", type=int, default=1280, help="YOLO input size (far rows need 1280)")
-    args = ap.parse_args()
-
-    base = json.loads(Path(args.base).read_text()) if args.base else {"slots": []}
+def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-seg.pt",
+          conf: float = 0.25, min_still: int = 15, min_height: float | None = None, band: float = 0.3,
+          max_dwell: int = 15, imgsz: int = 1280, far_band="auto", stride: int = 1,
+          progress=None) -> dict:
+    """Build the slot map; returns a summary dict. far_band: "auto" (estimated from frame 0 on a
+    larger-than-720p source), None / "off", or (top, bottom) fractions of the frame height.
+    The band is saved in the config so the dashboard tracks with the same 4K tiles.
+    stride: analyse every n-th frame (min_still counts analysed frames); 2 halves the time.
+    progress(done_frames, total_frames) is called while the video is read."""
+    base = json.loads(Path(base).read_text()) if base else {"slots": []}
     if isinstance(base, list):
         base = {"slots": base}
     base["slots"] = [s for s in base["slots"] if s.get("zone") != "ZONE_P"]  # re-runs replace old output
@@ -130,41 +125,66 @@ def main():
     lanes = [np.array(z["polygon"], np.float32) for z in base.get("lane_zones", []) + base.get("no_slot_zones", [])]
     base_polys = [np.array(s["polygon"], np.float32) for s in base["slots"]]
 
-    tracker = VehicleTracker(model_name=args.model, conf_threshold=args.conf, imgsz=args.imgsz)
+    tracker = VehicleTracker(model_name=model, conf_threshold=conf, imgsz=imgsz)
     gmc = CameraMotionCompensator(max_features=500)
-    cap = cv2.VideoCapture(args.video)
+    cap = cv2.VideoCapture(video)
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     obs = defaultdict(list)  # id -> [(ground point f0, band polygon f0, touches_border, frame)]
     frame0, idx = None, 0
+    if far_band == "off":
+        far_band = None
+    raw = -1
     while True:
-        ok, frame = cap.read()
+        ok = cap.grab()
         if not ok:
             break
-        frame = cv2.resize(frame, (W, H))
-        frame0 = frame.copy() if frame0 is None else frame0
+        raw += 1
+        if raw % stride:
+            continue
+        ok, full = cap.retrieve()
+        if not ok:
+            break
+        if progress:
+            progress(raw + 1, total)
+        frame = cv2.resize(full, (W, H))
+        if frame0 is None:
+            frame0 = frame.copy()
+            if far_band == "auto":
+                far_band = tracker.estimate_far_band(frame, full)
+                print(f"[INFO] far band (4K tiles): {far_band or 'not needed'}")
+            if far_band:
+                tracker = VehicleTracker(model_name=model, conf_threshold=conf, imgsz=imgsz,
+                                         far_band=tuple(far_band))
+        if min_height is None:
+            min_height = 8.0 if far_band else 16.0  # tiles find far cars 8-15 px tall
         gmc.update(frame)
         Hk = gmc.accumulated_H
-        for v in tracker.track(frame):
+        for v in tracker.track(frame, full_frame=full if far_band else None):
             x1, y1, x2, y2 = v["bbox"]
-            if y2 - y1 < args.min_height or v.get("mask") is None:
+            if y2 - y1 < min_height or v.get("mask") is None:
                 continue
             if (x2 - x1) > 3.5 * (y2 - y1):  # far too long for a car seen at an angle (hedges, kerbs)
                 continue
-            band = ground_band_polygon(np.array(v["mask"]), args.band)
-            if band is None:
+            gband = ground_band_polygon(np.array(v["mask"]), band)
+            if gband is None:
                 continue
             border = x1 < 3 or y1 < 3 or x2 > W - 3 or y2 > H - 3
             obs[v["id"]].append({"frame": idx, "g": np.array([(x1 + x2) / 2, y2]), "H": Hk.copy(),
-                                 "band": band, "border": border, "h": y2 - y1})
+                                 "band": gband, "border": border, "h": y2 - y1})
         idx += 1
     cap.release()
+    if frame0 is None:
+        raise ValueError(f"cannot read video {video}")
     print(f"[INFO] {idx} frames, {len(obs)} tracks")
 
     cands = []
+    # Thresholds are in video frames; with a stride they cover the same time span.
+    min_obs, lag = max(5, min_still // stride), max(5, 15 // stride)
     for tid, o in obs.items():
-        if len(o) < args.min_still:
+        if len(o) < min_obs:
             continue
-        i, j = longest_run(still_flags(o, lag=15, tol_frac=0.25))
-        if j - i < args.min_still:
+        i, j = longest_run(still_flags(o, lag=lag, tol_frac=0.25))
+        if j - i < min_obs:
             continue
         ob = o[(i + j) // 2]  # mid-window frame, never border-cut (still frames exclude those)
         cands.append((j - i, to_frame0(ob["band"], ob["H"])))
@@ -186,20 +206,51 @@ def main():
     kept.sort(key=lambda p: (round(p[:, 1].max() / 60), p[:, 0].mean()))  # rough row-major order
     for n, poly in enumerate(kept, 1):
         slots.append({"name": f"Slot_P{n}", "zone": "ZONE_P",
-                      "polygon": np.round(poly).astype(int).tolist(), "max_dwell_minutes": args.max_dwell})
+                      "polygon": np.round(poly).astype(int).tolist(), "max_dwell_minutes": max_dwell})
     for i, s in enumerate(slots, 1):
         s["id"] = i
-    out = dict(base)
-    out["slots"] = [{"id": s["id"], **{k: v for k, v in s.items() if k != "id"}} for s in slots]
-    Path(args.out).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    cfg = dict(base)
+    cfg["slots"] = [{"id": s["id"], **{k: v for k, v in s.items() if k != "id"}} for s in slots]
+    cfg["camera"] = "oblique"
+    if far_band:
+        cfg["far_band"] = list(far_band)
+    else:
+        cfg.pop("far_band", None)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
     prev = frame0.copy()
-    for s in out["slots"]:
-        auto = s["zone"] == "ZONE_P"
+    for s in cfg["slots"]:
+        auto = s.get("zone") == "ZONE_P"
         cv2.polylines(prev, [np.array(s["polygon"], np.int32)], True, (0, 200, 255) if auto else (0, 255, 0), 2)
-    prev_path = Path(args.out).with_suffix(".preview.jpg")
+    prev_path = Path(out).with_suffix(".preview.jpg")
     cv2.imwrite(str(prev_path), prev)
-    print(f"[DONE] {args.out}  ({len(out['slots'])} slots, preview: {prev_path})")
+    print(f"[DONE] {out}  ({len(cfg['slots'])} slots, preview: {prev_path})")
+    return {"slots": len(cfg["slots"]), "new": len(kept), "frames": idx, "far_band": far_band,
+            "preview": str(prev_path)}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", required=True)
+    ap.add_argument("--base", help="Existing config whose slots keep priority")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--model", default="yolov8n-seg.pt")
+    ap.add_argument("--conf", type=float, default=0.25)
+    ap.add_argument("--min-still", type=int, default=15, help="Frames a car must stay still")
+    ap.add_argument("--min-height", type=float, default=None,
+                    help="Ignore cars smaller than this (px; default 16, or 8 with 4K tiles)")
+    ap.add_argument("--band", type=float, default=0.3, help="Ground band, fraction of mask height")
+    ap.add_argument("--max-dwell", type=int, default=15)
+    ap.add_argument("--imgsz", type=int, default=1280, help="YOLO input size (far rows need 1280)")
+    ap.add_argument("--far-band", default="auto",
+                    help='"auto" (from frame 0), "off", or "top,bottom" fractions of the frame height')
+    ap.add_argument("--stride", type=int, default=1, help="Analyse every n-th frame (2 = twice as fast)")
+    args = ap.parse_args()
+    fb = args.far_band if args.far_band in ("auto", "off") else tuple(float(v) for v in args.far_band.split(","))
+    build(args.video, args.out, base=args.base, model=args.model, conf=args.conf, min_still=args.min_still,
+          min_height=args.min_height, band=args.band, max_dwell=args.max_dwell, imgsz=args.imgsz, far_band=fb,
+          stride=args.stride)
 
 
 if __name__ == "__main__":

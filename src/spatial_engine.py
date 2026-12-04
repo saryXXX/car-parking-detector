@@ -39,7 +39,10 @@ class SpatialEngine:
         top_down: bool = False,
         oblique: bool = False,
         straddle_min_sec: float = 0.5,
+        lanes_required: bool = False,
     ):
+        # True for real footage: "lane blocked" needs a lane zone in the config.
+        self.lanes_required = lanes_required
         self.config_path = config_path
         # Oblique real camera (pole / building mounted, looking across the lot): a car's
         # roof projects onto the bay behind it and boxes of cars at different depths overlap
@@ -459,13 +462,18 @@ class SpatialEngine:
         # single parking space defined; without this check, any car legitimately parked in an
         # unconfigured space got flagged as "blocking the lane" just because it wasn't in our
         # (incomplete) slot list. Configs with no lane_zones keep the old permissive behavior
-        # (built for the single-lane synthetic simulations, where it's unambiguous).
+        # (built for the single-lane synthetic simulations, where it's unambiguous) unless
+        # lanes_required: real footage without lane zones then raises no obstruction at all
+        # (an auto-built slot map misses many bays, and every parked car outside it was
+        # flagged -- 33 false "lane blocked" incidents on a 15 s drone clip).
         obstruction_alerts = []
         active_lane_cars = []
 
         for veh in tracked_vehicles:
             car_id = veh["id"]
             if car_id in cars_in_slots:
+                continue
+            if self.lanes_required and not self.lane_zones:
                 continue
             if self.lane_zones:
                 px, py = self.get_bottom_contact_point(veh["bbox"])

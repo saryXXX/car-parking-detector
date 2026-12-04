@@ -277,6 +277,29 @@ class VehicleTracker:
                   (cy[:, None] >= fb[None, :, 1]) & (cy[:, None] <= fb[None, :, 3]))
         return ~((iou > 0.3) | inside).any(axis=1)
 
+    def estimate_far_band(self, frame: np.ndarray, full: np.ndarray, min_new: int = 8,
+                          pad: float = 0.03) -> Optional[Tuple[float, float]]:
+        """Pick the far band for a new camera from one frame: tile the WHOLE native frame and
+        keep the rows where tiles find cars the pipeline-size pass misses. None when the
+        source is not larger than the pipeline frame or tiles add fewer than `min_new` cars."""
+        if full is None or full.shape[1] <= frame.shape[1]:
+            return None
+        saved, self.far_band = self.far_band, (0.0, 1.0)
+        try:
+            self._load_tiled()
+            common = dict(conf=self.conf_threshold, iou=self.iou_threshold,
+                          classes=list(self._tile_classes), verbose=False)
+            fb = self._result_arrays(self._tile_model(frame, imgsz=self.imgsz, **common)[0])[0]
+            tb = self._detect_far(full, frame.shape[1] / full.shape[1], common)[0]
+        finally:
+            self.far_band = saved
+        tb = tb[self.new_far_detections(tb, fb)]
+        if len(tb) < min_new:
+            return None
+        h = frame.shape[0]
+        lo, hi = np.percentile(tb[:, 1], 5) / h, np.percentile(tb[:, 3], 95) / h
+        return (round(max(0.0, float(lo) - pad), 3), round(min(1.0, float(hi) + pad), 3))
+
     def _track_tiled(self, frame: np.ndarray, full: np.ndarray) -> List[Dict]:
         from ultralytics.engine.results import Boxes
 
