@@ -149,7 +149,7 @@ def run_mode(cfg: Dict, labels: Labels, mode: str, weights: str) -> Dict:
             if not ok:
                 break
             _, analytics, _ = pipe.process(frame, pos_ms / 1000.0, full_frame=reader.last_full)
-            straddled = {sid for a in analytics["line_straddle_alerts"] for sid in a["slot_ids"]}
+            straddled = set(analytics["straddled_slot_ids"])
             for sid, state in engine.occupancy_state.items():
                 flips += int(sid in prev and prev[sid] != state)
                 prev[sid] = state

@@ -741,7 +741,10 @@ A car is straddling when it has **genuine presence in two or more slots** at the
 - relative speed **≥ 25 px/s**,
 - distance under **75 px → collision**, under **120 px → near-miss**,
 - parked side-by-side cars are excluded (zero false alarms on static pairs),
-- top-down: **swept-box time-to-contact** (`time_to_overlap`) — extend each box along its velocity and solve for the first touch.
+- top-down: **swept-box time-to-contact** (`time_to_overlap`) — extend each box along its velocity and solve for the first touch,
+- oblique camera: the two cars must be **at the same depth** (bottom edges level within 20 % of a car height) — a car driving
+  down the aisle just behind a parked one overlaps it on screen but never meets it (removed all 7 false near misses on the commercial lot),
+- bad parking (across two bays) is reported once the car has stayed there **0.5 s**; shorter runs were one-frame blips on distant bays.
 
 **ML mode** (metres): the 13 pair features → LightGBM → 3-frame hysteresis. Time-to-collision models each car as a disc of radius *r* and solves
 
@@ -919,7 +922,7 @@ settings as the dashboard ([`tools/eval_occupancy.py`](tools/eval_occupancy.py);
 | Video | Labelled checks | Accuracy | Precision | Recall | Occupied-count error |
 |---|---|---|---|---|---|
 | 🚁 Drone, top-down (235 slots, 11 frames) | 2,510 | **99.8 %** | 99.7 % | 100 % | +0.55 cars / frame |
-| 🏬 Commercial lot, oblique (136 slots, 8 frames) | 815 | **87.2 %** | 98.6 % | 81.7 % | −11.5 cars / frame |
+| 🏬 Commercial lot, oblique (135 slots, 8 frames) | 812 | **87.2 %** | 98.6 % | 81.7 % | −11.5 cars / frame |
 
 **Commercial lot, step by step** (rules mode):
 
@@ -931,14 +934,14 @@ settings as the dashboard ([`tools/eval_occupancy.py`](tools/eval_occupancy.py);
 
 What the numbers say:
 - **Near and mid-distance slots are right ~95 % of the time**; false alarms are rare on both videos
-  (6 in 2,510 and 6 in 815 checks).
+  (6 in 2,510 and 6 in 812 checks).
 - **Far cars were the weak spot**: 92 of 115 missed occupied slots had *no detection at all* — those
   cars are ~20×15 px at the pipeline's 720p. A bigger model barely helps; running the detector on
   native-resolution tiles of the far band does (`far_band` in [`src/presets.py`](src/presets.py)).
 - **What is left** is mostly the back row by the shops, where parked cars hide behind each other.
 - **The CNN slot classifier does not transfer** to these cameras (60–91 % vs 87–99.8 % for the
   rules); the rules mode stays the default.
-- The slot map covers 136 slots after 63 were added by hand with [`tools/edit_slots.py`](tools/edit_slots.py);
+- The slot map covers 135 slots after 62 were added by hand with [`tools/edit_slots.py`](tools/edit_slots.py);
   the 73 automatic ones only existed where the detector already saw cars, which hid the far-row problem.
 
 **Tracking: do parked cars keep one ID?** Full MOTA / IDF1 needs every car boxed in CVAT
@@ -975,11 +978,12 @@ The tests need no GPU, weights or videos; CI ([`.github/workflows/ci.yml`](.gith
 
 | File | Covers |
 |---|---|
-| [`test_spatial_engine.py`](tests/test_spatial_engine.py) | Occupancy hysteresis (exact hold / release frame), dropout tolerance, dwell time, out-of-view slots, straddling (stopped vs driving, top-down vs oblique sampling), mask overlap, lane obstruction, tripwire, near-miss → collision ordering, slow-creep and parked-pair silence, swept-box time-to-overlap |
+| [`test_spatial_engine.py`](tests/test_spatial_engine.py) | Occupancy hysteresis (exact hold / release frame), dropout tolerance, dwell time, out-of-view slots, straddling (stopped vs driving, 0.5 s hold, top-down vs oblique sampling), mask overlap, lane obstruction, tripwire, near-miss → collision ordering, oblique same-depth gate, slow-creep and parked-pair silence, swept-box time-to-overlap |
 | [`test_motion_compensator.py`](tests/test_motion_compensator.py) | GMC recovers a known camera pan, accumulates 1 px/frame drift against the keyframe, survives a black frame; slot warping and out-of-view flags |
 | [`test_metrics.py`](tests/test_metrics.py) | Accuracy / F1 / count error; IoU; MOTA, IDF1, ID switches, FP/FN on hand-checked cases; MOT file round trip with 4K ↔ 720p scaling |
 | [`test_eval_occupancy.py`](tests/test_eval_occupancy.py) | Label scoring, skipped out-of-view labels |
 | [`test_replay_cache.py`](tests/test_replay_cache.py) | Record / replay round trip, abort, corrupt index, pruning, cache key invalidation |
+| [`test_incident_log.py`](tests/test_incident_log.py) | Dashboard incident board: one row per incident, dropout merging, real start time of held alerts, counts, clock format |
 | [`test_features.py`](tests/test_features.py) | Trajectory math: TTC for head-on / parallel / stationary pairs, closed form, reversing |
 
 Each rule test was checked by breaking the rule on purpose and confirming the test fails.

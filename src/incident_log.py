@@ -34,26 +34,30 @@ class IncidentLog:
         self.version = 0                     # bumps whenever the table would change
 
     @staticmethod
-    def _current(rec: Dict) -> Dict[Tuple, Tuple[str, List[int], List[int]]]:
-        """key -> (type, car ids, slot ids) for the alerts in one frame record."""
+    def _current(rec: Dict) -> Dict[Tuple, Tuple[str, List[int], List[int], float]]:
+        """key -> (type, car ids, slot ids, seconds it has already lasted) for one frame.
+        Bad parking and blocked lanes only alert after a hold time; their `duration` puts
+        the start of the incident back where the car actually stopped."""
         cur = {}
         for c in rec.get("collisions", []):
             cars = sorted((int(c["car1_id"]), int(c["car2_id"])))
-            cur[(c["type"], *cars)] = (c["type"], cars, [])
+            cur[(c["type"], *cars)] = (c["type"], cars, [], 0.0)
         for s in rec.get("straddles", []):
-            cur[("STRADDLE", int(s["car_id"]))] = ("STRADDLE", [int(s["car_id"])], sorted(s["slot_ids"]))
+            cur[("STRADDLE", int(s["car_id"]))] = ("STRADDLE", [int(s["car_id"])], sorted(s["slot_ids"]),
+                                                   float(s.get("duration", 0.0)))
         for o in rec.get("obstructions", []):
-            cur[("OBSTRUCTION", int(o["car_id"]))] = ("OBSTRUCTION", [int(o["car_id"])], [])
+            cur[("OBSTRUCTION", int(o["car_id"]))] = ("OBSTRUCTION", [int(o["car_id"])], [],
+                                                      float(o.get("duration", 0.0)))
         return cur
 
     def update(self, rec: Dict, t: float) -> None:
         """Feed one frame's record at video time t (seconds)."""
         seen = self._current(rec)
-        for key, (kind, cars, slots) in seen.items():
+        for key, (kind, cars, slots, lasted) in seen.items():
             inc = self._open.get(key)
             if inc is None:
                 inc = {"n": len(self.incidents) + 1, "type": kind, "cars": cars, "slots": slots,
-                       "start": t, "end": t, "active": True}
+                       "start": max(0.0, t - lasted), "end": t, "active": True}
                 self.incidents.append(inc)
                 self._open[key] = inc
                 self.version += 1

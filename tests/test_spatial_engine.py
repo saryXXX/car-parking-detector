@@ -75,22 +75,28 @@ def test_out_of_view_slots_are_not_counted():
 # ----------------------------------------------------------------- straddling
 
 def test_stopped_car_across_line_is_straddling_and_fills_both_slots():
-    a = run(engine(), [[car(3, ACROSS_LINE)]] * 3)[-1]
-    assert len(a["line_straddle_alerts"]) == 1
-    alert = a["line_straddle_alerts"][0]
+    results = run(engine(), [[car(3, ACROSS_LINE)]] * 20)
+    # Both bays count as occupied at once; the alert waits for 0.5 s (frame 15 at 30 fps).
+    assert all(r["occupied_count"] == 2 for r in results)
+    assert [bool(r["line_straddle_alerts"]) for r in results].index(True) == 15
+    alert = results[-1]["line_straddle_alerts"][0]
     assert alert["car_id"] == 3 and sorted(alert["slot_ids"]) == [1, 2]
-    assert a["occupied_count"] == 2
+    assert alert["duration"] == pytest.approx(19 / FPS)
+
+
+def test_brief_straddle_blip_raises_no_alert():
+    eng = engine()
+    frames = ([[car(3, ACROSS_LINE)]] * 10 + [[car(3, IN_SLOT_1)]]) * 3  # never 0.5 s in a row
+    assert all(r["line_straddle_alerts"] == [] for r in run(eng, frames))
 
 
 def test_car_driving_across_line_is_not_straddling():
     eng = engine()
     # Rolls down the aisle along the shared line at 10 px per frame (300 px/s), staying
-    # across both bays the whole time.
-    frames = [[car(3, (150, 100 + 10 * i, 250, 200 + 10 * i))] for i in range(6)]
-    results = run(eng, frames)
-    # Straddling reads the speed measured up to the previous frame: frames 0-1 have no speed
-    # yet and look parked; from frame 2 the car is known to be moving.
-    assert [bool(r["line_straddle_alerts"]) for r in results] == [True, True, False, False, False, False]
+    # across both bays the whole time. (Frames 0-1 have no speed yet and look parked, but
+    # that is far shorter than the 0.5 s an alert needs.)
+    frames = [[car(3, (150, 100 + 10 * i, 250, 200 + 10 * i))] for i in range(20)]
+    assert all(r["line_straddle_alerts"] == [] for r in run(eng, frames))
 
 
 def test_top_down_tight_parking_is_not_straddling():
@@ -99,7 +105,7 @@ def test_top_down_tight_parking_is_not_straddling():
     # sampling (which includes that bottom edge) would put it in both bays.
     stacked = [{"id": 1, "name": "front", "polygon": [[100, 100], [200, 100], [200, 300], [100, 300]]},
                {"id": 2, "name": "back", "polygon": [[100, 300], [200, 300], [200, 500], [100, 500]]}]
-    fills_front = [[car(1, (100, 100, 200, 300))]] * 3
+    fills_front = [[car(1, (100, 100, 200, 300))]] * 20
     a = run(SpatialEngine(config_path=[dict(s) for s in stacked], top_down=True), fills_front)[-1]
     assert a["line_straddle_alerts"] == []
     assert a["states"] == {1: True, 2: False}
@@ -153,6 +159,23 @@ def test_fast_head_on_approach_raises_near_miss_then_collision():
     assert "NEAR_MISS" in kinds
     assert "COLLISION" in kinds
     assert kinds.index("NEAR_MISS") < kinds.index("COLLISION")
+
+
+def test_oblique_head_on_at_same_depth_still_alerts():
+    kinds = [c["type"] for r in approach(engine(oblique=True), gap0=240, step=5, n=28)
+             for c in r["collision_alerts"]]
+    assert "NEAR_MISS" in kinds
+
+
+def test_oblique_car_passing_behind_a_parked_one_is_no_near_miss():
+    # Commercial-lot case: a 90x48 car parked outside any bay, and a car driving down the
+    # aisle just behind it (bottom edge 12 px higher = further from the camera). On screen
+    # their ground bands touch and the gap closes fast; on the ground they never meet.
+    eng = engine(oblique=True)
+    parked = (240, 336, 330, 384)
+    results = [eng.update([car(12, parked), car(606, (20 + 4 * i, 330, 120 + 4 * i, 372))],
+                          current_time=i / FPS) for i in range(40)]
+    assert all(r["collision_alerts"] == [] for r in results)
 
 
 def test_slow_creep_raises_nothing():

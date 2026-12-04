@@ -61,6 +61,15 @@ def test_version_changes_only_when_the_table_changes():
     assert log.version == 2  # ended
 
 
+def test_held_alerts_start_when_the_car_stopped():
+    # A blocked-lane alert fires after the car has been stopped 2.5 s: the incident starts then.
+    log = IncidentLog()
+    log.update(rec(obstructions=[{"car_id": 5, "duration": 2.5}]), 10.0)
+    assert log.incidents[0]["start"] == 7.5
+    log.update(rec(straddles=[{"car_id": 6, "slot_ids": [1, 2], "duration": 0.5}]), 11.0)
+    assert log.incidents[1]["start"] == 10.5
+
+
 def test_clock_format():
     assert fmt_clock(0) == "00:00.0"
     assert fmt_clock(75.25) == "01:15.2"

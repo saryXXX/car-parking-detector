@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -64,7 +65,8 @@ def ui_record(analytics: Dict) -> Dict:
                              float(dwell.get(sid, {}).get("elapsed_seconds", 0.0))] for sid in occupied},
         "collisions": [{"type": c["type"], "car1_id": int(c["car1_id"]), "car2_id": int(c["car2_id"])}
                        for c in analytics.get("collision_alerts", [])],
-        "straddles": [{"car_id": int(s["car_id"]), "slot_ids": [int(i) for i in s["slot_ids"]]}
+        "straddles": [{"car_id": int(s["car_id"]), "slot_ids": [int(i) for i in s["slot_ids"]],
+                       "duration": float(s.get("duration", 0.0))}
                       for s in analytics.get("line_straddle_alerts", [])],
         "obstructions": [{"car_id": int(o["car_id"]), "duration": float(o["duration"])}
                          for o in analytics.get("obstruction_alerts", [])],
@@ -97,7 +99,16 @@ class ReplayWriter:
         (self.tmp / "index.json").write_text(
             json.dumps({"meta": self.meta, "offsets": self.offsets, "records": self.records}), encoding="utf-8")
         shutil.rmtree(self.final, ignore_errors=True)
-        os.replace(self.tmp, self.final)
+        # Windows: antivirus / the search indexer can hold the freshly written frames.bin for
+        # a moment, and the folder rename then fails with "access denied". Retry briefly.
+        for attempt in range(20):
+            try:
+                os.replace(self.tmp, self.final)
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.25)
         self.done = True
         prune()
 

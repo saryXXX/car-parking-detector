@@ -80,3 +80,18 @@ def test_key_changes_with_settings(tmp_path):
     assert k(conf=0.3) != before
     video.write_bytes(b"1234")  # re-encoded video: different size
     assert k(conf=0.25) != before
+
+def test_commit_retries_a_briefly_locked_folder(monkeypatch):
+    # Windows antivirus can hold the new frames file for a moment: the rename must retry.
+    real, calls = replay_cache.os.replace, []
+
+    def flaky(src, dst):
+        calls.append(src)
+        if len(calls) < 3:
+            raise PermissionError("[WinError 5] Access denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(replay_cache.os, "replace", flaky)
+    monkeypatch.setattr(replay_cache.time, "sleep", lambda s: None)
+    record("k9", [b"a", b"b"]).commit()
+    assert len(calls) == 3 and replay_cache.load("k9").frame_count == 2

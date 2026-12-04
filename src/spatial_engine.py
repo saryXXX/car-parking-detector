@@ -38,6 +38,7 @@ class SpatialEngine:
         px_per_metre: Optional[float] = None,
         top_down: bool = False,
         oblique: bool = False,
+        straddle_min_sec: float = 0.5,
     ):
         self.config_path = config_path
         # Oblique real camera (pole / building mounted, looking across the lot): a car's
@@ -54,6 +55,13 @@ class SpatialEngine:
         self.size_scale = 1.0
         # Below this ground speed (car lengths / s) a car counts as stopped for straddling.
         self.STOPPED_SPEED_LEN_PER_S = 0.3
+        # Oblique view: two cars are side by side on the ground only if their bottom edges
+        # differ by less than this fraction of the smaller box height.
+        self.OBLIQUE_SAME_DEPTH = 0.2
+        # A car must stay across two bays this long before it is reported as bad parking
+        # (shorter runs were one-frame blips on distant bays).
+        self.straddle_min_sec = straddle_min_sec
+        self.straddle_since: Dict[int, float] = {}
         self.hysteresis_window = hysteresis_window
         self.occupied_threshold = occupied_threshold
         self.free_threshold = free_threshold
@@ -288,7 +296,7 @@ class SpatialEngine:
             if score > claim_score.get(sid, -1.0):
                 claim_score[sid] = score
                 instant_assignments[sid] = car_id
-        line_straddle_alerts = []
+        straddle_candidates = []  # stopped across 2+ bays this frame
 
         # Cheap per-slot bounding rect, computed once per update() (not per vehicle) so the
         # expensive mask/footprint overlap test below only runs for slots a vehicle could
@@ -347,7 +355,7 @@ class SpatialEngine:
                 claim(sid, car_id, frac)
                 cars_in_slots.add(car_id)
             elif len(straddling_slots) >= 2:
-                line_straddle_alerts.append({
+                straddle_candidates.append({
                     "car_id": car_id,
                     "slot_ids": straddling_slots,
                     "bbox": bbox
@@ -361,6 +369,15 @@ class SpatialEngine:
                 sid, frac = max(overlaps, key=lambda pair: pair[1])
                 claim(sid, car_id, frac)
                 cars_in_slots.add(car_id)
+
+        # Bad-parking alert only once the car has stayed across the bays for straddle_min_sec.
+        straddling_now = {s["car_id"] for s in straddle_candidates}
+        self.straddle_since = {cid: t for cid, t in self.straddle_since.items() if cid in straddling_now}
+        for cid in straddling_now:
+            self.straddle_since.setdefault(cid, current_time)
+        line_straddle_alerts = [{**s, "duration": current_time - self.straddle_since[s["car_id"]]}
+                                for s in straddle_candidates
+                                if current_time - self.straddle_since[s["car_id"]] >= self.straddle_min_sec - 1e-6]
 
         # 2. Hystérésis & Dwell time
         for slot in active_slots:
@@ -555,6 +572,7 @@ class SpatialEngine:
             cx1, cy1 = (b1[0] + b1[2]) / 2.0, (b1[1] + b1[3]) / 2.0
             cx2, cy2 = (b2[0] + b2[2]) / 2.0, (b2[1] + b2[3]) / 2.0
             dist_centers = np.hypot(cx1 - cx2, cy1 - cy2)
+            same_depth = True
             if self.top_down:
                 # Bird's-eye view: what matters is the gap between the car outlines, not
                 # their centres -- a car driving down the aisle past a parked one keeps a
@@ -584,8 +602,14 @@ class SpatialEngine:
                 gap_x = max(0.0, max(b1[0], b2[0]) - min(b1[2], b2[2]))
                 gap_y = max(0.0, max(b1[1], b2[1]) - min(b1[3], b2[3]))
                 gap = float(np.hypot(gap_x, gap_y))
+                # Same depth: the bottom edges (ground contact) must be level. A car driving
+                # down the aisle just behind a parked one is a few px higher on screen, so its
+                # ground band still touches the parked car's on screen -- the 7 false near
+                # misses on the commercial lot were all this (depth gap >= 23 % of a car height).
+                h_min = min(v1["bbox"][3] - v1["bbox"][1], v2["bbox"][3] - v2["bbox"][1])
+                same_depth = abs(b1[3] - b2[3]) < self.OBLIQUE_SAME_DEPTH * h_min
                 is_contact_zone = False
-                is_near_zone = gap < 0.3 * min(b1[2] - b1[0], b2[2] - b2[0])
+                is_near_zone = same_depth and gap < 0.3 * min(b1[2] - b1[0], b2[2] - b2[0])
                 dist_centers = gap
             else:
                 is_contact_zone = dist_centers < collision_dist
@@ -609,7 +633,7 @@ class SpatialEngine:
 
                 # CONDITION COLLISION PHYSIQUE :
                 # Rapprochement réel net (>= 20px) ET (contact direct ou overlap significatif)
-                if (overlap_ratio > 0.20 or is_contact_zone) and (delta_d < -min_closing_px and closing_speed < -min_closing_speed):
+                if same_depth and (overlap_ratio > 0.20 or is_contact_zone) and (delta_d < -min_closing_px and closing_speed < -min_closing_speed):
                     collision_alerts.append({
                         "type": "COLLISION",
                         "car1_id": c1_id,
@@ -633,9 +657,10 @@ class SpatialEngine:
         if self.collision_mode != "ml" or self.collision_model is None:
             self.pair_distance_windows = {k: w for k, w in self.pair_distance_windows.items() if k in updated_pairs}
 
-        # Count straddled slots as occupied (even if hysteresis hasn't stabilized yet)
+        # Count straddled slots as occupied (even if hysteresis hasn't stabilized yet). Uses
+        # every stopped straddler, not only the ones old enough to alert: occupancy is unchanged.
         straddled_slot_ids = set()
-        for stra in line_straddle_alerts:
+        for stra in straddle_candidates:
             straddled_slot_ids.update(stra.get("slot_ids", []))
 
         total_slots = len(active_slots)
@@ -655,6 +680,7 @@ class SpatialEngine:
             "obstruction_alerts": obstruction_alerts,
             "active_lane_cars": active_lane_cars,
             "line_straddle_alerts": line_straddle_alerts,
+            "straddled_slot_ids": sorted(straddled_slot_ids),
             "collision_alerts": collision_alerts,
             "total_entries": self.total_entries
         }

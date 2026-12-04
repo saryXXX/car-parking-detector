@@ -3755,30 +3755,6 @@
         ]
       ],
       "max_dwell_minutes": 15
-    },
-    {
-      "id": 136,
-      "name": "Slot_M63",
-      "zone": "ZONE_M",
-      "polygon": [
-        [
-          178,
-          559
-        ],
-        [
-          259,
-          525
-        ],
-        [
-          207,
-          462
-        ],
-        [
-          113,
-          490
-        ]
-      ],
-      "max_dwell_minutes": 15
     }
   ],
   "lane_zones": [
