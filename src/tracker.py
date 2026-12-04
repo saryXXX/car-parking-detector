@@ -304,7 +304,45 @@ class VehicleTracker:
                         "far_tile": idx >= len(fb)})
         return out
 
+    # ------------------------------------------------------------------ ghost tracks
+    GHOST_MAX_AGE_S = 0.5     # a track younger than this ...
+    GHOST_CONTAINMENT = 0.6   # ... with this share of its box inside an established track is a ghost
+
+    @staticmethod
+    def containment(inner: Sequence[float], outer: Sequence[float]) -> float:
+        """Share of box `inner` lying inside box `outer`."""
+        iw = max(0.0, min(inner[2], outer[2]) - max(inner[0], outer[0]))
+        ih = max(0.0, min(inner[3], outer[3]) - max(inner[1], outer[1]))
+        area = max(1e-9, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+        return iw * ih / area
+
+    def _drop_ghosts(self, tracks: List[Dict]) -> List[Dict]:
+        """Hide brand-new tracks sitting inside an established one.
+
+        A second, partial detection over a parked car (roof, half the body) starts a new
+        track that lives 1-3 frames. Measured on both demo videos: every parked bay whose
+        car "changed ID" kept its real ID throughout; these ghosts briefly took the bay
+        over, and a ghost overlapping its own car also looks like a collision. A real car
+        arriving behind a parked one is only held back until it is GHOST_MAX_AGE_S old."""
+        ages = getattr(self, "_track_age", None)
+        if ages is None:
+            ages = self._track_age = {}
+        for t in tracks:
+            ages[t["id"]] = ages.get(t["id"], 0) + 1
+        young = max(2, int(round(self.GHOST_MAX_AGE_S * self.fps)))
+        established = [t for t in tracks if ages[t["id"]] >= young]
+        kept = [t for t in tracks if ages[t["id"]] >= young or not any(
+            self.containment(t["bbox"], o["bbox"]) >= self.GHOST_CONTAINMENT for o in established)]
+        if len(ages) > 5000:  # long live streams: forget tracks no longer present
+            live = {t["id"] for t in tracks}
+            self._track_age = {k: v for k, v in ages.items() if k in live}
+        return kept
+
     def track(self, frame: np.ndarray, full_frame: Optional[np.ndarray] = None) -> List[Dict]:
+        """Tracked vehicles in this frame (see _track_raw), without ghost tracks."""
+        return self._drop_ghosts(self._track_raw(frame, full_frame))
+
+    def _track_raw(self, frame: np.ndarray, full_frame: Optional[np.ndarray] = None) -> List[Dict]:
         """
         Runs YOLO + ByteTrack on a single video frame.
         

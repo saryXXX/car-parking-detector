@@ -186,3 +186,18 @@ def test_config_dict_shape_loads_scale_and_lanes(tmp_path):
                                 "lane_zones": [{"id": 1, "name": "L", "polygon": [[0, 0], [9, 0], [9, 9]]}]}))
     eng = SpatialEngine(config_path=str(path))
     assert eng.px_per_metre == 42.0 and len(eng.slots) == 2 and len(eng.lane_zones) == 1
+
+
+def test_duplicate_detection_does_not_take_the_slot_from_the_parked_car():
+    eng = engine()
+    run(eng, [[car(1, IN_SLOT_1)]] * 10)
+    # A partial duplicate box over the same car, listed AFTER it (used to win the slot).
+    ghost = car(99, (120, 200, 180, 290))
+    run(eng, [[car(1, IN_SLOT_1), ghost]] * 3, t0=1.0)
+    assert eng.dwell_data[1]["car_id"] == 1
+
+
+def test_slot_goes_to_the_car_covering_it_most():
+    eng = engine()
+    a = run(eng, [[car(5, (180, 110, 260, 290)), car(6, IN_SLOT_1)]])[-1]  # 5 mostly in slot 2
+    assert eng.dwell_data[1]["car_id"] == 6 and a["states"][1]

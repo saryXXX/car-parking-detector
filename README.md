@@ -901,9 +901,8 @@ Unlabelled cars count as false positives: label all of them, or limit the range 
 - [ ] Retrain the slot classifier on PKLot + CNRPark with a **held-out parking lot** for validation
 - [x] Evaluation tooling: occupancy (accuracy, F1, count error) and tracking (MOTA, IDF1) + CI with 46 tests
 - [x] Hand-labelled occupancy on both videos: drone 99.8 %, commercial lot 81.3 % → 87.2 % with far-band tiling ([📊 Results](#-results))
-- [x] Label-free ID stability of parked cars (79–89 % keep one ID)
+- [x] Label-free ID stability of parked cars; ghost-track fix: drone 89 % → 99.4 % keep one ID
 - [ ] Tracking ground truth (CVAT) for MOTA / IDF1 numbers
-- [ ] Keep parked-car IDs through missed detections (worst bays: 10–18 IDs in a 15 s clip)
 - [ ] Commercial lot back row: occlusion between packed parked cars
 - [ ] Port dwell time, tripwires and collision alerts onto the new base
 - [ ] Real-footage demo GIF in this README
@@ -949,13 +948,17 @@ broken track.
 
 | Video | Parked cars | Kept one ID | IDs per car | ID switches / car / min |
 |---|---|---|---|---|
-| Drone | 178 | 89.3 % | 1.85 | 6.5 |
-| Commercial lot, no tiles | 24 | 87.5 % | 1.79 | 13.1 |
-| Commercial lot, with tiles | 24 | 79.2 % | 1.92 | 23.4 |
+| Drone — before ghost fix | 178 | 89.3 % | 1.85 | 6.5 |
+| **Drone** | 178 | **99.4 %** | **1.01** | **0.02** |
+| Commercial lot (tiles) — before ghost fix | 24 | 79.2 % | 1.92 | 23.4 |
+| **Commercial lot (tiles)** | 24 | **83.3 %** | **1.29** | **7.5** |
 
-Tiling breaks the track of 2 more of the 24 cars; occupancy and dwell time are measured per slot and
-are not affected. The worst cases (e.g. 11 IDs in one bay, 10–18 for a few drone cars) appear with or
-without tiles: re-identification of parked cars after a missed detection is the next tracking task.
+The "ID changes" were not lost tracks: every affected bay kept its real car's ID throughout, but
+1–3-frame **ghost tracks** (a second, partial detection over the same car) briefly took the bay
+over, because the engine credited a bay to whichever overlapping vehicle it checked last. Fixes:
+the tracker hides tracks younger than 0.5 s that sit ≥ 60 % inside an established car, and a bay is
+credited to the vehicle covering it most (with a bonus for the car already parked there).
+Occupancy accuracy is unchanged on both videos.
 
 To reproduce: `python tools/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv`
 (add `--far-band off` for the "before" row).

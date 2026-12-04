@@ -6,7 +6,7 @@
 
 | mode | n | accuracy | precision | recall | F1 | count MAE | count bias | flips/slot/min | fps |
 |---|---|---|---|---|---|---|---|---|---|
-| rule | 815 | 0.872 | 0.986 | 0.817 | 0.894 | 11.50 | -11.50 | 1.63 | 2.2 |
+| rule | 815 | 0.872 | 0.986 | 0.817 | 0.894 | 11.50 | -11.50 | 1.63 | 2.1 |
 
 *count MAE / bias*: error on the number of occupied slots per labelled frame (bias > 0 = over-counting). *flips*: occupancy state changes per slot per minute (lower = steadier display).
 

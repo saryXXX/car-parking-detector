@@ -276,7 +276,18 @@ class SpatialEngine:
             p_cnn = self.slot_classifier.predict(frame, active_slots)
 
         instant_assignments: Dict[int, Optional[int]] = {s["id"]: None for s in active_slots}
+        claim_score: Dict[int, float] = {}
         cars_in_slots = set()
+
+        def claim(sid: int, car_id: int, frac: float):
+            """Credit slot `sid` to the vehicle covering it most. Previously the LAST vehicle
+            checked won, so a 1-3 frame duplicate detection over a parked car took the slot
+            (and its dwell car_id) away from it. The car already parked there gets a bonus,
+            so two similar overlaps don't make the credited car flicker."""
+            score = frac + (STICKY_BONUS if self.dwell_data.get(sid, {}).get("car_id") == car_id else 0.0)
+            if score > claim_score.get(sid, -1.0):
+                claim_score[sid] = score
+                instant_assignments[sid] = car_id
         line_straddle_alerts = []
 
         # Cheap per-slot bounding rect, computed once per update() (not per vehicle) so the
@@ -294,6 +305,7 @@ class SpatialEngine:
         # sliver that only grazes the line into a neighbor.
         PRESENCE_THRESHOLD = 0.30
         STRADDLE_THRESHOLD = 0.30
+        STICKY_BONUS = 0.2
         for veh in tracked_vehicles:
             car_id = veh["id"]
             bbox = veh["bbox"]
@@ -331,8 +343,8 @@ class SpatialEngine:
 
             if len(straddling_slots) >= 2 and is_moving:
                 # Count it in its best slot only, without raising a straddle alert.
-                sid = max(overlaps, key=lambda pair: pair[1])[0]
-                instant_assignments[sid] = car_id
+                sid, frac = max(overlaps, key=lambda pair: pair[1])
+                claim(sid, car_id, frac)
                 cars_in_slots.add(car_id)
             elif len(straddling_slots) >= 2:
                 line_straddle_alerts.append({
@@ -340,13 +352,14 @@ class SpatialEngine:
                     "slot_ids": straddling_slots,
                     "bbox": bbox
                 })
-                for sid in straddling_slots:
-                    instant_assignments[sid] = car_id
-                    cars_in_slots.add(car_id)
+                for sid, frac in overlaps:
+                    if frac >= STRADDLE_THRESHOLD:
+                        claim(sid, car_id, frac)
+                cars_in_slots.add(car_id)
             elif overlaps:
                 # Single best-matching slot: normal parking, no straddle.
-                sid = max(overlaps, key=lambda pair: pair[1])[0]
-                instant_assignments[sid] = car_id
+                sid, frac = max(overlaps, key=lambda pair: pair[1])
+                claim(sid, car_id, frac)
                 cars_in_slots.add(car_id)
 
         # 2. Hystérésis & Dwell time

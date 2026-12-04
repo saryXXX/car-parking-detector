@@ -54,3 +54,18 @@ def test_tiling_only_used_with_a_larger_original_frame():
         t.track(small, full_frame=small)  # 720p source: nothing to gain, normal path
     except RuntimeError as e:
         assert "full-frame path" in str(e)
+
+
+def test_young_track_inside_established_car_is_dropped():
+    t = VehicleTracker(fps=10)  # ghost window = 5 frames
+    parked = {"id": 1, "bbox": (100, 100, 200, 150)}
+    for _ in range(6):
+        assert t._drop_ghosts([dict(parked)]) == [parked]
+    ghost = {"id": 2, "bbox": (110, 105, 160, 145)}       # partial box on the same car
+    other = {"id": 3, "bbox": (400, 100, 500, 150)}       # new car elsewhere
+    out = t._drop_ghosts([dict(parked), ghost, other])
+    assert [v["id"] for v in out] == [1, 3]
+    # A real car that stays is shown once it is old enough.
+    for _ in range(4):
+        out = t._drop_ghosts([dict(parked), ghost])
+    assert [v["id"] for v in out] == [1, 2]

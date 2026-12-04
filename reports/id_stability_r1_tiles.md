@@ -5,8 +5,8 @@
 
 | parked cars | kept one ID | mean IDs per car | ID switches / car / min | frames with the car tracked | never tracked |
 |---|---|---|---|---|---|
-| 24 | 79.2% | 1.92 | 23.44 | 100.0% | 0 |
+| 24 | 83.3% | 1.29 | 7.46 | 100.0% | 0 |
 
 A parked car should keep one ID; every extra ID is a track that broke and restarted.
 
-Most IDs: slot 45 (11 IDs), slot 20 (6 IDs), slot 39 (4 IDs), slot 50 (4 IDs), slot 23 (2 IDs)
+Most IDs: slot 50 (4 IDs), slot 39 (3 IDs), slot 20 (2 IDs), slot 23 (2 IDs)

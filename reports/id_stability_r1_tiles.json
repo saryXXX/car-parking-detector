@@ -13,12 +13,12 @@
     "conf": 0.25
   },
   "labels": "data/gt/r1_occupancy.csv",
-  "fps": 2.8783316301544875,
+  "fps": 1.9481585913588013,
   "parked_slots": 24,
   "never_tracked": 0,
-  "single_id_share": 0.7916666666666666,
-  "mean_ids_per_car": 1.9166666666666667,
-  "switches_per_car_per_min": 23.436279360449976,
+  "single_id_share": 0.8333333333333334,
+  "mean_ids_per_car": 1.2916666666666667,
+  "switches_per_car_per_min": 7.456997978324993,
   "mean_coverage": 1.0,
   "per_slot": {
     "4": {
@@ -37,8 +37,8 @@
       "coverage": 1.0
     },
     "20": {
-      "distinct_ids": 6,
-      "switches": 9,
+      "distinct_ids": 2,
+      "switches": 1,
       "coverage": 1.0
     },
     "21": {
@@ -53,7 +53,7 @@
     },
     "23": {
       "distinct_ids": 2,
-      "switches": 6,
+      "switches": 2,
       "coverage": 1.0
     },
     "35": {
@@ -67,8 +67,8 @@
       "coverage": 1.0
     },
     "39": {
-      "distinct_ids": 4,
-      "switches": 22,
+      "distinct_ids": 3,
+      "switches": 8,
       "coverage": 1.0
     },
     "40": {
@@ -97,8 +97,8 @@
       "coverage": 1.0
     },
     "45": {
-      "distinct_ids": 11,
-      "switches": 19,
+      "distinct_ids": 1,
+      "switches": 0,
       "coverage": 1.0
     },
     "47": {

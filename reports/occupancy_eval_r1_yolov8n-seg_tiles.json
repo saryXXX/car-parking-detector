@@ -8,8 +8,8 @@
       0.27,
       0.52
     ],
-    "model": "yolov8n-seg.pt",
     "aerial": false,
+    "model": "yolov8n-seg.pt",
     "conf": 0.25
   },
   "labels": "data/gt/r1_occupancy.csv",
@@ -1143,7 +1143,7 @@
       },
       "mode": "rule",
       "frames_processed": 211,
-      "pipeline_fps": 2.2118083993279427,
+      "pipeline_fps": 2.061129611089798,
       "flips_per_slot_per_min": 1.6292600624911748
     }
   ]
