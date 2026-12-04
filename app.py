@@ -5,7 +5,9 @@ slot-by-slot dwell times, lane obstruction alerts, bad parking detection,
 and separate Near-Miss vs Actual Collision scenarios.
 """
 
+import html
 import os
+import re
 import time
 from pathlib import Path
 
@@ -257,6 +259,14 @@ st.markdown("""
 [data-testid="stMetricValue"] { color: #fff; font-weight: 700; }
 [data-testid="stImage"] img { border-radius: 6px; }
 .pw-side-title { color: var(--pw-text); font-size: 1.05rem; font-weight: 700; margin-bottom: .4rem; }
+/* Incident bar under the video: always present at one fixed height (alerts come and go many
+   times per clip; a banner appearing / disappearing / wrapping made the page jump). */
+.pw-alert { height: 2.9rem; display: flex; align-items: center; padding: 0 1rem; border-radius: 6px;
+            border: 1px solid var(--pw-line); font-size: .92rem; overflow: hidden; }
+.pw-alert span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pw-alert.ok { background: var(--pw-surface); color: var(--pw-muted); }
+.pw-alert.warning { background: rgba(255, 170, 0, .14); border-color: #b37700; color: #ffd27a; }
+.pw-alert.error { background: rgba(229, 9, 20, .18); border-color: var(--pw-red); color: #ff9da1; }
 
 @media (max-width: 768px) {
   [data-testid="stMainBlockContainer"] { padding: 1rem 1rem 3rem; }
@@ -475,7 +485,7 @@ class PlayerUI:
     def __init__(self, slots):
         self.slots = slots  # [(slot_id, name), ...]
         self._last_panel = 0.0
-        self._last_alert = None
+        self._last_alert = "unset"  # forces the first show() to draw the (empty) incident bar
 
     def show(self, jpeg: bytes, rec: dict, force: bool = False):
         video_placeholder.image(jpeg, width="stretch")
@@ -486,12 +496,15 @@ class PlayerUI:
         alert = self._alert(rec)
         if alert != self._last_alert:
             self._last_alert = alert
-            if alert is None:
-                alert_placeholder.empty()
-            elif alert[0] == "error":
-                alert_placeholder.error(alert[1])
-            else:
-                alert_placeholder.warning(alert[1])
+            alert_placeholder.markdown(self.alert_bar(alert), unsafe_allow_html=True)
+
+    @staticmethod
+    def alert_bar(alert) -> str:
+        """Fixed-height, single-line incident bar (full text in the tooltip)."""
+        kind, text = alert if alert else ("ok", "✅ Aucun incident en cours")
+        plain = html.escape(text.replace("**", ""))
+        rich = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(text))
+        return f'<div class="pw-alert {kind}" title="{plain}"><span>{rich}</span></div>'
 
     def _panel(self, rec):
         incidents = len(rec["obstructions"]) + len(rec["straddles"]) + len(rec["collisions"])
