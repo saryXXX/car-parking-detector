@@ -36,11 +36,12 @@ st.set_page_config(
 )
 
 SIM_CONFIG = "configs/parking_slots.json"
-UPLOAD_CONFIGS = [
-    "configs/commercial_parking_slots.json",
-    "configs/commercial_parking_zones.json",
-    "configs/parking_slots.json",
-]
+# Slot maps offered for uploads / webcams: every configs/*.json (a map you make for your own
+# camera shows up here by itself), the commercial-lot map first as the default.
+UPLOAD_CONFIGS = sorted(
+    (p.as_posix() for p in Path("configs").glob("*.json") if ".backup" not in p.name),
+    key=lambda p: (p != "configs/commercial_parking_zones.json", p),
+) or ["configs/parking_slots.json"]
 
 EPISODES = [
     {

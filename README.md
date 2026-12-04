@@ -806,6 +806,37 @@ python main.py --source data/raw_videos/my_video.mp4 --config configs/drone_park
 python main.py --scenario 3
 ```
 
+### 🎥 Adding a video
+
+**The two real-footage episodes** use free [Pexels](https://www.pexels.com/license/) videos. They are not in the
+repository (too large): download the **4K** version and save it in the **project root** under exactly this name —
+the slot maps and hand labels are made for these clips.
+
+| Episode | Download | Save as |
+|---|---|---|
+| 🏬 Commercial lot (r1) | [pexels.com/video/14292633](https://www.pexels.com/video/14292633/) | `14292633_3840_2160_30fps.mp4` |
+| 🚁 Drone's eye view (r2) | [pexels.com/video/4196207](https://www.pexels.com/video/4196207/) | `4196207-uhd_3840_2160_24fps.mp4` |
+
+The drone episode also needs its detector: `python tools/download_models.py`. Then `streamlit run app.py`, open the
+episode and press **Play**. The first play analyses the clip (a few minutes for 4K); every later play replays it at full speed.
+
+**Your own video:**
+
+1. In the dashboard, open **Your Footage** and drop the file (`.mp4`, `.avi` or `.mov`); it is copied to `data/temp/`.
+2. Pick a **Slot layout**. A layout only fits the camera it was made for: with someone else's map the cars are tracked
+   and counted, but the slot states are meaningless.
+3. For a new camera, make its slot map first (next section), save it in `configs/` and it appears in the list.
+   Fix missing or wrong slots by clicking on the video:
+   `python tools/edit_slots.py --video my_video.mp4 --config configs/my_slots.json`
+   (4 left clicks add a slot, right click deletes one, `S` saves).
+4. Press **Play**.
+
+**Live camera:** open **Live Webcam**; leave the source empty for the local webcam or paste an RTSP / HTTP stream URL.
+
+Good test footage: a fixed camera or a drone hovering in place, daylight, the lot seen whole, cars at least ~30 px long
+at 1280×720. Free sources: [Pexels](https://www.pexels.com/search/videos/parking%20lot/),
+[Pixabay](https://pixabay.com/videos/search/parking%20lot/), [Mixkit](https://mixkit.co/free-stock-video/parking/).
+
 <details>
 <summary>🗺️ Defining parking slots for a new camera</summary>
 
