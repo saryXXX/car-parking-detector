@@ -6,6 +6,7 @@ and separate Near-Miss vs Actual Collision scenarios.
 """
 
 import html
+import json
 import os
 import re
 import time
@@ -17,7 +18,13 @@ import pandas as pd
 import streamlit as st
 import winsound
 
-from src import model_cache, replay_cache
+from src import llm_decision, llm_reviewer, model_cache, replay_cache
+from src.event_log import EventLog
+from src.event_log import REVIEWED_TYPES
+from src.event_recorder import EventRecorder, RunViewer
+from src.event_recorder import badge as llm_badge
+from src.incident_log import LABELS as INCIDENT_LABELS
+from src.incident_log import fmt_clock
 from src.incident_log import LABELS as INCIDENT_LABELS
 from src.incident_log import IncidentLog
 from src.pipeline import FramePipeline
@@ -42,6 +49,11 @@ UPLOAD_CONFIGS = sorted(
     (p.as_posix() for p in Path("configs").glob("*.json") if ".backup" not in p.name),
     key=lambda p: (p != "configs/commercial_parking_zones.json", p),
 ) or ["configs/parking_slots.json"]
+AUTO_LAYOUT = "🔍 Auto-detect from parked cars"
+CAMERA_VIEWS = {"Auto": "auto", "Oblique / angled": "oblique", "Top-down drone": "top_down"}
+AUTO_SLOTS_DIR = Path("data/cache/auto_slots")
+AUTO_SLOTS_VERSION = 4  # bump when the builders change: cached maps are rebuilt
+AERIAL_MODEL = VIDEO_PRESETS["r2"]["model"]
 
 EPISODES = [
     {
@@ -338,6 +350,28 @@ with nav_settings:
                  "tools/train_collision_model.py) pour activer ce mode.",
         )
         collision_mode = {"Règles": "rule", "ML": "ml"}[collision_mode_label]
+        llm_ready, llm_status_text = llm_reviewer.status()
+        llm_on = st.toggle(
+            "Vérification IA des alertes (expérimental)", value=False, key="llm_on", disabled=not llm_ready,
+            help="Chaque collision / risque d'accrochage est revu en arrière-plan par un modèle local "
+                 f"({llm_reviewer.MODEL} via Ollama, gratuit, rien ne quitte la machine). Le verdict "
+                 "s'affiche dans le journal des incidents ; il n'efface jamais une alerte. Expérimental : "
+                 "sur nos vidéos ce modèle confirme presque toutes les alertes, même les fausses "
+                 "(voir reports/llm_review_eval.md). Les rapports et les questions marchent sans.",
+        ) and llm_ready
+        decide_on = st.toggle(
+            "Décisions IA sur les incidents (régulateur)", value=True, key="decide_on", disabled=not llm_ready,
+            help="À la fin de chaque incident, le modèle local applique le règlement du parking "
+                 "(modifiable dans l'onglet « Règlement » de l'assistant) et décide de la priorité "
+                 "(P1 à P4) et de l'action : intervention, agent, avertissement, surveillance ou "
+                 "classement. Il cite la règle appliquée et se justifie ; l'opérateur peut modifier "
+                 "chaque décision. Une collision n'est jamais classée sans suite.",
+        ) and llm_ready
+        st.caption(("🟢 " if llm_ready else "⚪ ") + llm_status_text)
+
+# Every analysis, simulation and live run is written to data/events.db (src/event_log.py);
+# the local LLM reads it (alert checks, reports, questions).
+EVENT_LOG = EventLog()
 
 # Load the default detectors and run one dummy inference in the background as soon as the app
 # opens: the cold start (CUDA init + weights, ~15-20 s) used to land on the first Play click.
@@ -373,9 +407,22 @@ def render_upload_controls():
                 f.write(uploaded.getbuffer())
             st.session_state.upload_path = path
             st.session_state.upload_signature = signature
-    current = st.session_state.get("upload_config", UPLOAD_CONFIGS[0])
+    view_labels = list(CAMERA_VIEWS)
+    current_view = st.session_state.get("upload_view", "auto")
+    picked = st.segmented_control(
+        "Camera", view_labels, default=next(k for k, v in CAMERA_VIEWS.items() if v == current_view),
+        key="upload_view_widget",
+        help="Auto works it out from the first frame (sky, perspective). Oblique: pole camera or a "
+             "drone filming at an angle. Top-down: drone looking straight down.",
+    )
+    st.session_state.upload_view = CAMERA_VIEWS.get(picked, current_view)
+    options = [AUTO_LAYOUT] + UPLOAD_CONFIGS
+    current = st.session_state.get("upload_config", AUTO_LAYOUT)
     st.session_state.upload_config = st.selectbox(
-        "Slot layout", UPLOAD_CONFIGS, index=UPLOAD_CONFIGS.index(current), key="upload_config_widget"
+        "Slot layout", options, index=options.index(current) if current in options else 0,
+        key="upload_config_widget",
+        help="Auto-detect builds a slot map for THIS video from the cars that stay parked in it "
+             "(1-3 min the first time, then reused). The other maps only fit the camera they were made for.",
     )
 
 
@@ -427,6 +474,216 @@ def render_browse(ep):
             with col:
                 render_card(EP_BY_ID[ep_id])
 
+    render_assistant()
+
+
+HISTORY_EXAMPLES = (
+    "Combien de risques d'accrochage par analyse ?",
+    "Quels incidents le régulateur a-t-il classés en priorité P1 ou P2 ?",
+    "Quelle place a été occupée le plus longtemps ?",
+)
+
+
+@st.fragment
+def render_assistant():
+    """Local LLM over the event log: alert checks (G1), incident reports (G2), questions (G3)
+    and the dispatcher's decisions (G4). A fragment, so its buttons rerun this section only.
+    Never shown during playback: a click there would rerun the script and stop the video."""
+    st.markdown('<div class="pw-row-title">🤖 Assistant IA · historique des analyses</div>',
+                unsafe_allow_html=True)
+    ready, text = llm_reviewer.status()
+    st.caption(("🟢 " if ready else "⚪ ") + text + " · tout reste sur cette machine.")
+    runs = [r for r in EVENT_LOG.runs() if r["n_incidents"]]
+    run = st.selectbox(
+        "Analyse", runs, key="ai_run",
+        format_func=lambda r: f"{r['started_at'].replace('T', ' ')} · {r['source']} · "
+                              f"{r['n_incidents']} incident(s)" + ("" if r["complete"] else " · interrompue"),
+    ) if runs else None
+    tab_dec, tab_inc, tab_rules, tab_q = st.tabs(
+        ["⚖️ Décisions", "Incidents", "📜 Règlement", "Questions sur l'historique"])
+    with tab_rules:
+        render_policy_editor()
+    with tab_q:
+        render_history_qa(ready)
+    if run is None:
+        for tab in (tab_dec, tab_inc):
+            tab.info("Aucune analyse avec incidents pour l'instant : lancez une vidéo, ses événements "
+                     "seront enregistrés ici.")
+        return
+    events = [e for e in EVENT_LOG.events(run["run_id"]) if e["type"] in INCIDENT_LABELS]
+    with tab_inc:
+        st.dataframe(
+            pd.DataFrame([{
+                "#": e["event_id"], "Début": fmt_clock(e["t_start"]), "Type": INCIDENT_LABELS[e["type"]],
+                "Véhicules": " ↔ ".join(f"#{t}" for t in e["track_ids"]),
+                "Vérification": llm_badge(e, llm_on) if e["type"] in REVIEWED_TYPES else "—",
+                "Décision": llm_decision.decision_badge(e),
+            } for e in events]),
+            hide_index=True, width="stretch",
+        )
+        alerts = [e for e in events if e["type"] in REVIEWED_TYPES]
+        if not alerts:
+            st.caption("Pas de collision ni de risque d'accrochage dans cette analyse.")
+        else:
+            render_alert_detail(alerts, ready)
+    with tab_dec:
+        render_decisions(run, events, ready)
+
+
+PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+
+
+def render_decisions(run, events, ready: bool):
+    """G4: the dispatcher's decisions on this analysis, most urgent first, with the operator's
+    override."""
+    st.caption(f"Analyse : {run['source']} · le modèle applique le règlement (onglet « Règlement ») "
+               "à chaque incident terminé ; une collision n'est jamais classée sans suite.")
+    undecided = [e for e in events if e.get("decision_status") != "done"]
+    counts = {p: sum(e.get("decision_priority") == p for e in events if e.get("decision_status") == "done")
+              for p in llm_decision.PRIORITIES}
+    st.markdown(" · ".join(f"{llm_decision.PRIORITY_BADGE[p]} **{n}**" for p, n in counts.items())
+                + f" · sans décision **{len(undecided)}**")
+    if undecided and st.button(f"⚖️ Décider les {len(undecided)} incident(s) sans décision",
+                               key="ai_decide_all", disabled=not ready):
+        bar = st.progress(0.0, text="Le régulateur applique le règlement…")
+        for i, e in enumerate(undecided, 1):
+            llm_decision.decide_event(EVENT_LOG, e["event_id"])
+            bar.progress(i / len(undecided), text=f"Incident #{e['event_id']} décidé ({i}/{len(undecided)})")
+        st.rerun(scope="fragment")
+    queue = sorted(events, key=lambda e: (PRIORITY_ORDER.get(e.get("decision_priority"), 9), e["t_start"]))
+    st.dataframe(
+        pd.DataFrame([{
+            "#": e["event_id"], "Début": fmt_clock(e["t_start"]), "Type": INCIDENT_LABELS[e["type"]],
+            "Véhicules": " ↔ ".join(f"#{t}" for t in e["track_ids"]),
+            "Durée (s)": round(max(0.0, (e["t_end"] or e["t_start"]) - e["t_start"]), 1),
+            "Décision": llm_decision.decision_badge(e),
+            "Règle": (e.get("decision_rule") or "—") + (" · récidive" if e.get("decision_recidive") else ""),
+        } for e in queue]),
+        hide_index=True, width="stretch", height=min(400, 38 + 35 * len(queue)),
+    )
+    ev = st.selectbox("Incident", queue, key="ai_dec_event", format_func=lambda e: (
+        f"#{e['event_id']} · {fmt_clock(e['t_start'])} · {INCIDENT_LABELS[e['type']]} · "
+        f"{llm_decision.decision_badge(e)}"))
+    ev = EVENT_LOG.event(ev["event_id"])  # fresh decision fields
+    with st.container(border=True):
+        if ev.get("decision_status") == "done":
+            who = "👤 opérateur" if ev.get("decision_by") == "operateur" else \
+                f"🤖 {ev.get('decision_model')}, {ev.get('decision_seconds') or 0:.1f} s"
+            st.markdown(f"**{llm_decision.decision_badge(ev)}** · règle **{ev.get('decision_rule') or '—'}**"
+                        + (" · récidive" if ev.get("decision_recidive") else "") + f" · {who}")
+            st.write(ev.get("decision_reason") or "")
+            if ev.get("decision_guard"):
+                st.warning(f"Garde-fou de l'application : {ev['decision_guard']}.")
+        elif ev.get("decision_status") == "failed":
+            st.error(f"Décision impossible : {ev.get('decision_reason')}")
+        elif ev.get("decision_status") == "pending":
+            st.info("Décision en cours…")
+        else:
+            st.caption("Pas encore de décision pour cet incident.")
+        with st.expander("Faits transmis au modèle (mesurés par l'application)"):
+            st.json(llm_decision.decision_facts(EVENT_LOG, ev))
+    c1, c2 = st.columns([1, 2])
+    if c1.button("⚖️ (Re)décider", key="ai_decide_one", disabled=not ready, width="stretch"):
+        with st.spinner("Le régulateur applique le règlement…"):
+            llm_decision.decide_event(EVENT_LOG, ev["event_id"])
+        st.rerun(scope="fragment")
+    with c2.popover("👤 Modifier la décision", width="stretch"):
+        with st.form("ai_override", border=False):
+            pr = st.selectbox("Priorité", llm_decision.PRIORITIES,
+                              index=llm_decision.PRIORITIES.index(ev.get("decision_priority") or "P3"),
+                              format_func=lambda p: llm_decision.PRIORITY_BADGE[p])
+            ac = st.selectbox("Action", llm_decision.ACTIONS,
+                              index=llm_decision.ACTIONS.index(ev.get("decision_action") or "surveiller"),
+                              format_func=lambda a: llm_decision.ACTION_LABEL[a])
+            why = st.text_input("Motif", placeholder="ex. agent déjà sur place")
+            if st.form_submit_button("Valider"):
+                llm_decision.override(EVENT_LOG, ev["event_id"], pr, ac, why)
+                st.rerun(scope="fragment")
+
+
+def render_policy_editor():
+    """The rulebook the dispatcher applies, and today's instruction: plain French, no code."""
+    st.caption("Le régulateur IA applique ce règlement à chaque incident. Modifiez-le en français : "
+               "les décisions suivantes en tiennent compte (bouton « (Re)décider » pour les anciennes).")
+    policy = llm_decision.load_policy()
+    custom = llm_decision.POLICY_PATH.exists()
+    text = st.text_area("Règlement", policy, height=420, key="ai_policy_text")
+    ids = llm_decision.rule_ids(text)
+    st.caption(f"Règles reconnues : {', '.join(ids)}" + (" · version modifiée" if custom else " · version d'origine")
+               + ". Chaque règle commence par **R<n> · titre.** en gras.")
+    c1, c2 = st.columns(2)
+    if c1.button("💾 Enregistrer le règlement", key="ai_policy_save", disabled=text == policy, width="stretch"):
+        llm_decision.save_policy(text)
+        st.rerun(scope="fragment")
+    if c2.button("↩️ Revenir au règlement d'origine", key="ai_policy_reset", disabled=not custom, width="stretch"):
+        llm_decision.reset_policy()
+        st.session_state.pop("ai_policy_text", None)
+        st.rerun(scope="fragment")
+    consigne = llm_decision.load_consigne()
+    new = st.text_area("Consigne du jour (passe avant le règlement)", consigne, height=80, key="ai_consigne",
+                       placeholder="ex. Livraisons ce matin : une voie bloquée de moins de 10 minutes est "
+                                   "classée sans suite.")
+    if st.button("💾 Enregistrer la consigne", key="ai_consigne_save", disabled=new.strip() == consigne):
+        llm_decision.save_consigne(new)
+        st.rerun(scope="fragment")
+
+
+def render_alert_detail(alerts, ready: bool):
+    ev = st.selectbox("Alerte", alerts, key="ai_event", format_func=lambda e: (
+        f"#{e['event_id']} · {fmt_clock(e['t_start'])} · {INCIDENT_LABELS[e['type']]} · "
+        + " ↔ ".join(f"#{t}" for t in e["track_ids"])))
+    ev = EVENT_LOG.event(ev["event_id"])  # fresh LLM fields
+    strip = EVENT_LOG.strip_path(ev["event_id"])
+    if strip.exists():
+        st.image(str(strip), caption="Images envoyées à l'IA : de 1 s avant l'alerte à 0,5 s après "
+                                     "(A en vert, B en cyan).", width="stretch")
+    st.markdown(f"**Vérification :** {llm_badge(ev, llm_on)}")
+    geo = (ev.get("details") or {}).get("geometry") or {}
+    if geo.get("reason"):
+        st.caption(f"📐 Contrôle géométrique (trajectoires du suivi) : {geo['reason']}.")
+    if ev.get("llm_status") == "done" and ev.get("llm_explanation"):
+        st.caption(f"{ev['llm_explanation']} · {ev['llm_model']}, {ev['llm_seconds']:.1f} s")
+    c1, c2 = st.columns(2)
+    if c1.button("🔍 Vérifier", key="ai_review", disabled=not ready or not strip.exists(), width="stretch"):
+        with st.spinner("Le modèle local regarde les images…"):
+            llm_reviewer.review_event(EVENT_LOG, ev["event_id"])
+        st.rerun(scope="fragment")
+    if c2.button("📝 Rédiger le rapport", key="ai_report", disabled=not ready, width="stretch"):
+        with st.spinner("Rédaction du rapport…"):
+            try:
+                llm_reviewer.write_report(EVENT_LOG, ev["event_id"])
+            except Exception as e:  # noqa: BLE001 -- show it, keep the page
+                st.error(f"Rapport impossible : {e}")
+        st.rerun(scope="fragment")
+    if ev.get("llm_report"):
+        with st.container(border=True):
+            st.markdown(ev["llm_report"])
+        st.download_button("Télécharger le rapport (.md)", ev["llm_report"], key="ai_report_dl",
+                           file_name=f"incident_{ev['event_id']}.md", mime="text/markdown")
+
+
+def render_history_qa(ready: bool):
+    st.caption("Exemples : " + " · ".join(f"« {q} »" for q in HISTORY_EXAMPLES))
+    with st.form("ai_question", border=False):
+        question = st.text_input("Votre question", key="ai_q_text",
+                                 placeholder="Combien de véhicules sont entrés pendant la dernière analyse ?")
+        asked = st.form_submit_button("Demander", disabled=not ready)
+    if asked and question.strip():
+        with st.spinner("Le modèle écrit la requête, l'application la vérifie puis l'exécute…"):
+            try:
+                st.session_state.ai_answer = llm_reviewer.ask_history(EVENT_LOG, question.strip())
+            except Exception as e:  # noqa: BLE001
+                st.session_state.ai_answer = {"answer": f"Erreur : {e}", "sql": "", "columns": [],
+                                              "rows": [], "error": str(e)}
+    res = st.session_state.get("ai_answer")
+    if res:
+        (st.warning if res["error"] else st.success)(res["answer"])
+        if res["sql"]:
+            with st.expander("Requête SQL et résultats (lecture seule)"):
+                st.code(res["sql"], language="sql")
+                if res["rows"]:
+                    st.dataframe(pd.DataFrame(res["rows"], columns=res["columns"]), hide_index=True)
+
 
 def render_player(ep):
     # The playback loop never ends the script run, so leftovers from the browse screen would stay visible.
@@ -472,7 +729,7 @@ video_path = episode.get("video")
 config_file = episode.get("config", SIM_CONFIG)
 if episode["id"] == "upload":
     video_path = st.session_state.get("upload_path")
-    config_file = st.session_state.get("upload_config", UPLOAD_CONFIGS[0])
+    config_file = st.session_state.get("upload_config", AUTO_LAYOUT)
 elif episode["id"] == "webcam":
     config_file = st.session_state.get("webcam_config", UPLOAD_CONFIGS[0])
 
@@ -498,18 +755,25 @@ class PlayerUI:
         self.log = IncidentLog()
         self._board_version = -1
         self._t0 = time.perf_counter()
+        self.recorder = None  # EventRecorder (live analysis) or RunViewer (replay): LLM badges
 
-    def show(self, jpeg: bytes, rec: dict, force: bool = False, t: float = None):
-        """t: video time in seconds (defaults to the time since playback started)."""
+    def show(self, jpeg: bytes, rec: dict, force: bool = False, t: float = None,
+             frame: np.ndarray = None, tracks: list = None):
+        """t: video time in seconds (defaults to the time since playback started).
+        frame / tracks: the RAW frame and its tracks, for the keyframes of logged alerts."""
         video_placeholder.image(jpeg, width="stretch")
-        self.log.update(rec, time.perf_counter() - self._t0 if t is None else t)
+        t = time.perf_counter() - self._t0 if t is None else t
+        self.log.update(rec, t)
+        if self.recorder is not None:
+            self.recorder.update(t, rec, frame, tracks)
         now = time.perf_counter()
         panel_due = force or now - self._last_panel >= PANEL_REFRESH_S
         if panel_due:
             self._last_panel = now
             self._panel(rec)
+        verdicts_changed = panel_due and self.recorder is not None and self.recorder.refresh_verdicts()
         # New / ended incidents show at once; running durations refresh with the panel.
-        if self.log.version != self._board_version or (panel_due and self.log.active_count()):
+        if verdicts_changed or self.log.version != self._board_version or (panel_due and self.log.active_count()):
             self._board_version = self.log.version
             self._board()
         alert = self._alert(rec)
@@ -523,7 +787,12 @@ class PlayerUI:
             f"**{len(self.log.incidents)}** incidents · **{self.log.active_count()}** en cours — "
             + " · ".join(f"{label} : {c[k]}" for k, label in INCIDENT_LABELS.items()))
         rows = self.log.rows()
-        df = pd.DataFrame(rows, columns=["#", "Début", "Fin", "Durée (s)", "Type", "Véhicules", "Places", "Statut"])
+        for row in rows:
+            inc = self.log.incidents[row["#"] - 1]
+            row["Vérification"] = self.recorder.badge(inc, llm_on) if self.recorder is not None else "—"
+            row["Décision"] = self.recorder.decision_badge(inc) if self.recorder is not None else "—"
+        df = pd.DataFrame(rows, columns=["#", "Début", "Fin", "Durée (s)", "Type", "Véhicules", "Places", "Statut",
+                                         "Vérification", "Décision"])
         # Fixed height: the board grows inside its own scroll area, not the page.
         board_table_placeholder.dataframe(df, width="stretch", height=260, hide_index=True)
 
@@ -576,19 +845,45 @@ class PlayerUI:
         return None
 
 
+def attach_recorder(ui: PlayerUI, engine, source: str, kind: str, model: str = "",
+                    fps: float = None, run_key: str = None) -> EventRecorder:
+    """Log this run's events (and, with the LLM on, queue its alerts for review and its
+    incidents for the dispatcher's decision)."""
+    run_id = EVENT_LOG.start_run(source, kind, config=config_file or "", model=model, fps=fps, run_key=run_key)
+    worker = llm_reviewer.get_worker(EVENT_LOG)
+    ui.recorder = EventRecorder(EVENT_LOG, run_id, ui.log, engine.slots,
+                                review=worker.submit if llm_on else None,
+                                decide=worker.submit_decision if decide_on else None,
+                                view="top_down" if getattr(engine, "top_down", False) else "oblique")
+    return ui.recorder
+
+
+def effective_occupancy_mode() -> str:
+    """Uploaded videos without a trained slot CNN: a bay is full when a car is detected in it
+    OR it does not look like empty asphalt (cars the detector misses on wide 4K views)."""
+    if occupancy_mode == "rule" and episode.get("appearance"):
+        return "either"
+    return occupancy_mode
+
+
 def build_engine():
     slot_classifier = None
-    if occupancy_mode != "rule" and slot_weights_exist:
+    mode = effective_occupancy_mode()
+    if mode == "either":
+        from src.slot_appearance import AsphaltClassifier
+        slot_classifier = AsphaltClassifier(every_n_frames=3)
+    elif occupancy_mode != "rule" and slot_weights_exist:
         from src.slot_classifier import SlotClassifier
         slot_classifier = SlotClassifier(slot_weights_path, every_n_frames=3)
 
     # Built without a collision_model first so we can read the engine's resolved
     # px_per_metre (explicit > calibrated via src/calibrate.py --ref-metres > 75px/m
     # fallback) and hand the ML model the SAME scale, instead of each guessing separately.
-    engine = SpatialEngine(config_path=config_file, occupancy_mode=occupancy_mode,
+    engine = SpatialEngine(config_path=config_file, occupancy_mode=mode,
                            slot_classifier=slot_classifier, collision_mode=collision_mode,
                            top_down=episode.get("aerial", False),
-                           oblique=episode.get("oblique", False))
+                           oblique=episode.get("oblique", False),
+                           lanes_required="Scénario" not in source_type)
     if collision_mode == "ml" and collision_weights_exist:
         from src.collision_model import CollisionModel
         engine.collision_model = CollisionModel(collision_weights_path,
@@ -606,8 +901,16 @@ def run_simulation():
     engine = build_engine()
     visualizer = ParkingVisualizer(slot_definitions=engine.slots)
     ui = PlayerUI([(s["id"], s["name"]) for s in engine.slots])
+    recorder = attach_recorder(ui, engine, episode["title"], "simulation")
     frame_idx = 0
     width, height = 1280, 720
+    try:
+        _simulation_loop(engine, visualizer, ui, frame_idx, width, height)
+    finally:
+        recorder.finish(complete=False)  # a simulation loops until Back is pressed
+
+
+def _simulation_loop(engine, visualizer, ui, frame_idx, width, height):
 
     # Véhicules pour les différents scénarios
     car_101 = {"id": 101, "x": 50.0, "y": 360.0}
@@ -716,6 +1019,7 @@ def run_simulation():
             cv2.rectangle(bg, (int(bbox[0]), int(bbox[1])), (int(bbox[2]), int(bbox[3])), color, -1)
 
         analytics = engine.update(tracked, current_time=curr_time)
+        raw = bg.copy()  # the scene without overlays, for alert keyframes
         vis = visualizer.render(bg, analytics, tracked, fps=30.0)
 
         if "Scénario 5" in source_type:
@@ -761,7 +1065,7 @@ def run_simulation():
             impact_pt = (int((car_101["x"] + car_105["x"]) / 2), 360)
             cv2.circle(vis, impact_pt, 40 + pulse, (0, 0, 255), 3, cv2.LINE_AA)
 
-        ui.show(encode_jpeg(vis), replay_cache.ui_record(analytics))
+        ui.show(encode_jpeg(vis), replay_cache.ui_record(analytics), frame=raw, tracks=tracked)
         frame_idx += 1
         time.sleep(0.03)  # simulations render in ~ms: pace them to ~25 fps
 
@@ -777,6 +1081,7 @@ def run_live():
     tracker = VehicleTracker(model_name=model_choice, conf_threshold=conf_thresh)
     pipe = FramePipeline(engine, tracker, ParkingVisualizer(slot_definitions=engine.slots))
     ui = PlayerUI([(s["id"], s["name"]) for s in engine.slots])
+    recorder = attach_recorder(ui, engine, f"live {live_source}", "live", model=model_choice)
     status_placeholder.caption(f"🔴 Live · {live_source}")
     try:
         while True:
@@ -791,9 +1096,10 @@ def run_live():
                 continue
             if frame.shape[1] > 1280:
                 frame = cv2.resize(frame, (1280, 720))
-            vis, analytics, _ = pipe.process(frame, time.time())
-            ui.show(encode_jpeg(vis), replay_cache.ui_record(analytics))
+            vis, analytics, tracks = pipe.process(frame, time.time())
+            ui.show(encode_jpeg(vis), replay_cache.ui_record(analytics), frame=frame, tracks=tracks)
     finally:
+        recorder.finish(complete=False)
         cap.release()
         pipe.close()
 
@@ -810,7 +1116,9 @@ def run_video(path):
         extra_files=[slot_weights_path if occupancy_mode != "rule" else None,
                      collision_weights_path if collision_mode == "ml" else None],
         conf=conf_thresh, imgsz=imgsz, aerial=episode.get("aerial", False),
-        oblique=episode.get("oblique", False), occupancy=occupancy_mode, collision=collision_mode,
+        oblique=episode.get("oblique", False), occupancy=effective_occupancy_mode(), collision=collision_mode,
+        far_band=episode.get("far_band"), ground_gmc=episode.get("ground_gmc", False),
+        anchor=episode.get("anchor_slots", False), follow_band=episode.get("follow_far_band", False),
     )
     replay = replay_cache.load(key)
     if replay is not None:
@@ -829,6 +1137,9 @@ def play_replay(replay, key):
     status_placeholder.caption(f"⚡ Cached analysis · replaying at {fps:.0f} fps · {n} frames "
                                "(settings or code changes trigger a fresh analysis)")
     ui = PlayerUI([tuple(s) for s in replay.meta["slots"]])
+    run = EVENT_LOG.run_for_key(key)
+    if run is not None:  # events + LLM verdicts were logged when the clip was analysed
+        ui.recorder = RunViewer(EVENT_LOG, run["run_id"])
     i = min(n - 1, int(start_s * fps))
     t0 = time.perf_counter() - i / fps
     try:
@@ -856,9 +1167,14 @@ def analyse_and_record(path, key, ep_model, imgsz):
     tracker = VehicleTracker(model_name=ep_model, conf_threshold=conf_thresh,
                              aerial=episode.get("aerial", False), fps=reader.fps, imgsz=imgsz,
                              far_band=episode.get("far_band"))
-    pipe = FramePipeline(engine, tracker, ParkingVisualizer(slot_definitions=engine.slots))
+    pipe = FramePipeline(engine, tracker, ParkingVisualizer(slot_definitions=engine.slots),
+                         ground_gmc=episode.get("ground_gmc", False),
+                         anchor_slots=episode.get("anchor_slots", False),
+                         follow_far_band=episode.get("follow_far_band", False))
     slots = [(s["id"], s["name"]) for s in engine.slots]
     ui = PlayerUI(slots)
+    recorder = attach_recorder(ui, engine, os.path.basename(path), "video", model=ep_model,
+                               fps=reader.fps, run_key=key)
     writer = replay_cache.ReplayWriter(key, meta={"fps": reader.fps, "slots": slots,
                                                   "video": os.path.basename(path)})
     total = reader.frame_count
@@ -871,13 +1187,13 @@ def analyse_and_record(path, key, ep_model, imgsz):
             ok, frame, pos_ms = reader.read()
             if not ok:
                 break
-            vis, analytics, _ = pipe.process(frame, video_t0 + pos_ms / 1000.0, fps_display=reader.fps,
-                                             full_frame=reader.last_full)
+            vis, analytics, tracks = pipe.process(frame, video_t0 + pos_ms / 1000.0, fps_display=reader.fps,
+                                                  full_frame=reader.last_full)
             jpeg, rec = encode_jpeg(vis), replay_cache.ui_record(analytics)
             writer.add(jpeg, rec)
             done += 1
             last_t = pos_ms / 1000.0
-            ui.show(jpeg, rec, t=last_t)
+            ui.show(jpeg, rec, t=last_t, frame=frame, tracks=tracks)
             now = time.perf_counter()
             if now - last_status >= PANEL_REFRESH_S:
                 last_status = now
@@ -888,17 +1204,101 @@ def analyse_and_record(path, key, ep_model, imgsz):
         if done:
             ui.show(jpeg, rec, force=True, t=last_t)
             writer.commit()
+            recorder.finish(complete=True)
             status_placeholder.success(f"Analysis saved ({done} frames). Press Play again to replay it at "
                                        f"{reader.fps:.0f} fps.")
         st.info("Flux vidéo terminé.")
     finally:
         writer.abort()  # no-op after commit(); drops the partial recording if playback was interrupted
+        if not writer.done:
+            recorder.finish(complete=False)
+        if llm_on or decide_on:
+            llm_reviewer.get_worker(EVENT_LOG).unload()  # after the queued reviews: give the GPU back
         reader.release()
         pipe.close()
 
 
+def ensure_auto_slots(path: str, view: str):
+    """Slot map built from the parked cars of this video (once; cached per video + view)."""
+    sig = f"{Path(path).stem}_{os.path.getsize(path)}_{view}_v{AUTO_SLOTS_VERSION}"
+    out = AUTO_SLOTS_DIR / f"{sig}.json"
+    if out.exists():
+        return str(out)
+    wait_for_models()
+    last = [0.0]
+
+    def progress(done, total):
+        now = time.perf_counter()
+        if now - last[0] >= PANEL_REFRESH_S or done == total:
+            last[0] = now
+            status_placeholder.progress(min(1.0, done / max(total, 1)),
+                                        text=f"Detecting parking slots: frame {done}/{total} "
+                                             "(first play of this video only)")
+    try:
+        if view == "top_down":
+            from tools.auto_slots_from_detections import build
+            model = AERIAL_MODEL if os.path.exists(AERIAL_MODEL) else "yolov8n.pt"
+            summary = build(path, str(out), model=model, progress=progress)
+        else:
+            from tools.auto_slots_oblique import build
+            summary = build(path, str(out), stride=2, ground_gmc=True, progress=progress)
+    except Exception as e:  # noqa: BLE001 -- shown to the user, who can pick another view / map
+        out.unlink(missing_ok=True)
+        status_placeholder.error(f"Could not build a slot map for this video: {e}. "
+                                 "Try the other camera view, or pick a slot layout.")
+        return None
+    if not summary["slots"]:
+        out.unlink(missing_ok=True)
+        status_placeholder.error("No parked cars found, so no slots could be detected. "
+                                 "Try the other camera view, or pick a slot layout.")
+        return None
+    st.toast(f"{summary['slots']} parking slots detected", icon=":material/local_parking:")
+    return str(out)
+
+
+def upload_settings(view: str, cfg_path: str) -> dict:
+    """Tracker / engine settings for an uploaded video, like a preset does for the demos."""
+    if view == "top_down":
+        return {"aerial": True, "model": AERIAL_MODEL, "appearance": True}
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    far = cfg.get("far_band") if isinstance(cfg, dict) else None
+    return {"oblique": True, "imgsz": 1280, "far_band": tuple(far) if far else None,
+            "ground_gmc": True, "anchor_slots": True, "follow_far_band": True, "appearance": True}
+
+
+def detect_view(path: str) -> str:
+    """Oblique or top-down, guessed from the first frame (cached per file)."""
+    key = f"view_guess::{path}::{os.path.getsize(path)}"
+    if key not in st.session_state:
+        from src.camera_view import guess_view_of_video
+        wait_for_models()
+        with status_placeholder, st.spinner("Detecting the camera type…"):
+            try:
+                st.session_state[key] = guess_view_of_video(path)
+            except Exception as e:  # noqa: BLE001 -- fall back to the common case
+                st.session_state[key] = {"view": "oblique", "reason": f"could not tell ({e})"}
+        g = st.session_state[key]
+        label = "angled camera" if g["view"] == "oblique" else "top-down drone"
+        st.toast(f"Camera: {label} — {g['reason']}", icon=":material/videocam:")
+    return st.session_state[key]["view"]
+
+
 def run_dashboard():
-    if not os.path.exists(config_file):
+    global config_file, episode
+    if episode["id"] == "upload" and video_path and os.path.exists(video_path):
+        view = st.session_state.get("upload_view", "auto")
+        if view == "auto":
+            view = detect_view(video_path)
+        if config_file == AUTO_LAYOUT:
+            config_file = ensure_auto_slots(video_path, view)
+            if config_file is None:
+                return
+        episode = {**episode, **upload_settings(view, config_file)}
+    if not config_file or not os.path.exists(config_file):
         st.error(f"Fichier de configuration '{config_file}' introuvable.")
         return
     if "Scénario" in source_type:

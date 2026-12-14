@@ -132,6 +132,74 @@ def fill_column(col: np.ndarray, all_boxes: np.ndarray, pitch: float, max_fill: 
     return out
 
 
+def build(video: str, out: str, model: str = "yolov8n.pt", samples: int = 12, min_ratio: float = 0.5,
+          width: int = 1280, max_dwell: int = 60, progress=None) -> dict:
+    """Build the slot map; returns a summary dict. progress(done_frames, total_frames) is
+    called while the video is read."""
+    det = AerialVehicleDetector(model)
+    gmc = CameraMotionCompensator(max_features=500)  # same settings as the app
+    cap = cv2.VideoCapture(video)
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    sample_idx = set(np.linspace(0, n - 1, samples).astype(int).tolist())
+    per_frame, ref = [], None
+    # Work in `width` coordinates (what the app runs at). Every frame goes through GMC so the
+    # homography frame0 -> k is the one the app will use to warp these slots forward.
+    for idx in range(n):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if progress:
+            progress(idx + 1, n)
+        scale = width / frame.shape[1]
+        small = cv2.resize(frame, (width, int(round(frame.shape[0] * scale))))
+        gmc.update(small)
+        ref = small if ref is None else ref
+        if idx not in sample_idx:
+            continue
+        boxes, _ = det(frame)
+        per_frame.append(to_frame0(boxes * scale, gmc.accumulated_H.astype(np.float64)))
+        print(f"  frame {idx:4d}: {len(boxes)} vehicles (camera offset {gmc.total_dx:+.1f}, {gmc.total_dy:+.1f} px)")
+    cap.release()
+    if ref is None:
+        raise ValueError(f"cannot read video {video}")
+
+    parked = drop_outliers(persistent_boxes(per_frame, min_ratio))
+    print(f"[INFO] parked (persistent) vehicles: {len(parked)}")
+    if len(parked) < 2:
+        raise ValueError("too few parked cars found to build a slot map (is this a top-down view?)")
+    # Slot pitch along a row ~= one car width across (short side) plus the painted gap
+    short = np.minimum(parked[:, 2] - parked[:, 0], parked[:, 3] - parked[:, 1])
+    cols = group_columns(parked)
+    diffs = np.concatenate([np.diff(np.sort((c[:, 1] + c[:, 3]) / 2)) for c in cols if len(c) > 1])
+    diffs = diffs[(diffs > 0.8 * np.median(short)) & (diffs < 2.0 * np.median(short))]
+    pitch = float(np.median(diffs)) if len(diffs) else float(np.median(short)) * 1.2
+    print(f"[INFO] slot pitch: {pitch:.1f}px")
+    veg = vegetation_mask(ref)  # frame 0, same coordinates as the boxes
+    slots = []
+    for col in sorted(cols, key=lambda c: np.median(c[:, 0])):
+        slots += fill_column(col, parked, pitch, veg=veg)
+    n_empty = sum(1 for _, occ in slots if not occ)
+    print(f"[INFO] slots: {len(slots)} ({n_empty} inferred empty)")
+
+    config = []  # boxes are already in `width`, frame-0 coordinates
+    for i, (b, _) in enumerate(slots, 1):
+        x1, y1, x2, y2 = b.round().astype(int).tolist()
+        config.append({"id": i, "name": f"Slot_{i:03d}",
+                       "polygon": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+                       "max_dwell_minutes": max_dwell})
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps(config, indent=1), encoding="utf-8")
+
+    prev = ref.copy()  # frame 0, which is what the slot coordinates refer to
+    for s, (_, occ) in zip(config, slots):
+        cv2.polylines(prev, [np.array(s["polygon"])], True, (0, 0, 255) if occ else (0, 255, 0), 1)
+    prev_path = Path(out).with_suffix(".preview.jpg")
+    cv2.imwrite(str(prev_path), prev)
+    print(f"[DONE] {out}  (preview: {prev_path})")
+    return {"slots": len(config), "new": len(config), "empty": n_empty, "frames": n, "far_band": None,
+            "preview": str(prev_path)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)
@@ -142,61 +210,8 @@ def main():
     ap.add_argument("--width", type=int, default=1280, help="Coordinate space of the output config")
     ap.add_argument("--max-dwell", type=int, default=60)
     args = ap.parse_args()
-
-    det = AerialVehicleDetector(args.model)
-    gmc = CameraMotionCompensator(max_features=500)  # same settings as the app
-    cap = cv2.VideoCapture(args.video)
-    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    sample_idx = set(np.linspace(0, n - 1, args.samples).astype(int).tolist())
-    per_frame, ref = [], None
-    # Work in --width coordinates (what the app runs at). Every frame goes through GMC so the
-    # homography frame0 -> k is the one the app will use to warp these slots forward.
-    for idx in range(n):
-        ok, frame = cap.read()
-        if not ok:
-            break
-        scale = args.width / frame.shape[1]
-        small = cv2.resize(frame, (args.width, int(round(frame.shape[0] * scale))))
-        gmc.update(small)
-        ref = small if ref is None else ref
-        if idx not in sample_idx:
-            continue
-        boxes, _ = det(frame)
-        per_frame.append(to_frame0(boxes * scale, gmc.accumulated_H.astype(np.float64)))
-        print(f"  frame {idx:4d}: {len(boxes)} vehicles (camera offset {gmc.total_dx:+.1f}, {gmc.total_dy:+.1f} px)")
-    cap.release()
-
-    parked = drop_outliers(persistent_boxes(per_frame, args.min_ratio))
-    print(f"[INFO] parked (persistent) vehicles: {len(parked)}")
-    # Slot pitch along a row ~= one car width across (short side) plus the painted gap
-    short = np.minimum(parked[:, 2] - parked[:, 0], parked[:, 3] - parked[:, 1])
-    cols = group_columns(parked)
-    diffs = np.concatenate([np.diff(np.sort((c[:, 1] + c[:, 3]) / 2)) for c in cols if len(c) > 1])
-    diffs = diffs[(diffs > 0.8 * np.median(short)) & (diffs < 2.0 * np.median(short))]
-    pitch = float(np.median(diffs))
-    print(f"[INFO] slot pitch: {pitch:.1f}px")
-    veg = vegetation_mask(ref)  # frame 0, same coordinates as the boxes
-    slots = []
-    for col in sorted(cols, key=lambda c: np.median(c[:, 0])):
-        slots += fill_column(col, parked, pitch, veg=veg)
-    n_empty = sum(1 for _, occ in slots if not occ)
-    print(f"[INFO] slots: {len(slots)} ({n_empty} inferred empty)")
-
-    scale = 1.0  # boxes are already in --width, frame-0 coordinates
-    config = []
-    for i, (b, _) in enumerate(slots, 1):
-        x1, y1, x2, y2 = (b * scale).round().astype(int).tolist()
-        config.append({"id": i, "name": f"Slot_{i:03d}",
-                       "polygon": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
-                       "max_dwell_minutes": args.max_dwell})
-    Path(args.out).write_text(json.dumps(config, indent=1), encoding="utf-8")
-
-    prev = ref.copy()  # frame 0, which is what the slot coordinates refer to
-    for s, (_, occ) in zip(config, slots):
-        cv2.polylines(prev, [np.array(s["polygon"])], True, (0, 0, 255) if occ else (0, 255, 0), 1)
-    prev_path = Path(args.out).with_suffix(".preview.jpg")
-    cv2.imwrite(str(prev_path), prev)
-    print(f"[DONE] {args.out}  (preview: {prev_path})")
+    build(args.video, args.out, model=args.model, samples=args.samples, min_ratio=args.min_ratio,
+          width=args.width, max_dwell=args.max_dwell)
 
 
 if __name__ == "__main__":

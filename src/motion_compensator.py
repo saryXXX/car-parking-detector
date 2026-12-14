@@ -53,9 +53,35 @@ class CameraMotionCompensator:
             return None
         return H
 
-    def update(self, frame: np.ndarray) -> np.ndarray:
+    # Ground mask: features near vehicles only, each box grown by this many box sizes.
+    GROUND_PAD = 1.0
+    MIN_GROUND_FEATURES = 60
+
+    def _ground_mask(self, shape, boxes, s: float) -> Optional[np.ndarray]:
+        """Mask (small-image coords) around vehicle boxes given in full-frame pixels. Cars sit
+        on the ground plane, so features there follow the homography the slots need; roofs,
+        trees and buildings shift differently when a drone flies past them (parallax)."""
+        if boxes is None or len(boxes) < 5:
+            return None
+        b = np.asarray(boxes, np.float32).reshape(-1, 4) * s
+        w, h = b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]
+        pad = self.GROUND_PAD * np.maximum(w, h)
+        x1 = np.clip(b[:, 0] - pad, 0, shape[1] - 1).astype(int)
+        y1 = np.clip(b[:, 1] - pad, 0, shape[0] - 1).astype(int)
+        x2 = np.clip(b[:, 2] + pad, 0, shape[1] - 1).astype(int)
+        y2 = np.clip(b[:, 3] + pad, 0, shape[0] - 1).astype(int)
+        mask = np.zeros(shape, np.uint8)
+        for a, c, d, e in zip(x1, y1, x2, y2):
+            mask[c:e + 1, a:d + 1] = 255
+        return mask if mask.mean() > 255 * 0.05 else None
+
+    def update(self, frame: np.ndarray, ground_boxes=None) -> np.ndarray:
         """
         Estimates the homography frame0 -> current frame.
+
+        ground_boxes: optional vehicle boxes (x1, y1, x2, y2, full-frame pixels) of this or the
+        previous frame. Features are then taken only around them, i.e. on the ground plane
+        the slots lie on; falls back to the whole image when that leaves too few features.
 
         Each frame is matched against a fixed KEYFRAME (not the previous frame): chaining
         frame-to-frame steps loses slow drift entirely -- a hovering drone drifting ~0.1 px per
@@ -67,7 +93,10 @@ class CameraMotionCompensator:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         s = min(1.0, self.proc_width / gray.shape[1])
         small = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1.0 else gray
-        kp, des = self.orb.detectAndCompute(small, None)
+        mask = self._ground_mask(small.shape, ground_boxes, s)
+        kp, des = self.orb.detectAndCompute(small, mask)
+        if mask is not None and (des is None or len(kp) < self.MIN_GROUND_FEATURES):
+            kp, des = self.orb.detectAndCompute(small, None)
         self._S = np.diag([s, s, 1.0])
         self._S_inv = np.diag([1.0 / s, 1.0 / s, 1.0])
 
@@ -126,20 +155,23 @@ class CameraMotionCompensator:
         self,
         slot_definitions: List[Dict],
         frame_width: int = 1280,
-        frame_height: int = 720
+        frame_height: int = 720,
+        H: Optional[np.ndarray] = None,
     ) -> List[Dict]:
         """
         Applies camera motion compensation to parking slot polygons.
         Automatically tags out-of-bounds slots as is_visible=False so they don't persist on screen.
+        H: homography to use instead of accumulated_H (e.g. refined on the parked cars).
         """
         if not slot_definitions:
             return []
+        H = self.accumulated_H if H is None else np.asarray(H, np.float32)
         # One perspectiveTransform for every vertex of every slot (240-slot lots: one call
         # instead of 240), then split back per slot.
         polys = [np.asarray(s["polygon"], dtype=np.float32).reshape(-1, 2) for s in slot_definitions]
         sizes = [len(p) for p in polys]
         warped = cv2.perspectiveTransform(np.concatenate(polys).reshape(-1, 1, 2),
-                                          self.accumulated_H).reshape(-1, 2).astype(np.int32)
+                                          H).reshape(-1, 2).astype(np.int32)
         compensated_slots = []
         for slot, pts in zip(slot_definitions, np.split(warped, np.cumsum(sizes)[:-1])):
             new_poly = pts.tolist()

@@ -1,6 +1,7 @@
 """Far-band tiling geometry and de-duplication (no model needed)."""
 
 import numpy as np
+import pytest
 
 from src.tracker import VehicleTracker
 
@@ -69,3 +70,21 @@ def test_young_track_inside_established_car_is_dropped():
     for _ in range(4):
         out = t._drop_ghosts([dict(parked), ghost])
     assert [v["id"] for v in out] == [1, 2]
+
+
+def test_far_band_estimate_skips_sources_no_larger_than_the_pipeline():
+    t = tracker()
+    t._load_tiled = lambda: (_ for _ in ()).throw(RuntimeError("must not load a model"))
+    small = np.zeros((720, 1280, 3), np.uint8)
+    assert t.estimate_far_band(small, small) is None
+    assert t.estimate_far_band(small, None) is None
+
+
+def test_far_band_follows_the_camera():
+    from src.pipeline import FramePipeline
+    band = (0.3, 0.6)
+    assert FramePipeline.band_in_view(band, np.eye(3), 720, 1280) == pytest.approx(band)
+    down = np.array([[1, 0, 0], [0, 1, 72], [0, 0, 1]], np.float64)     # ground moved 10 % down
+    assert FramePipeline.band_in_view(band, down, 720, 1280) == pytest.approx((0.4, 0.7))
+    gone = np.array([[1, 0, 0], [0, 1, 800], [0, 0, 1]], np.float64)    # lot left the view
+    assert FramePipeline.band_in_view(band, gone, 720, 1280) is None

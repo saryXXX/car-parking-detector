@@ -52,10 +52,16 @@ def build_tracker(cfg: dict, fps: float):
                           aerial=cfg["aerial"], fps=fps, imgsz=cfg["imgsz"], far_band=cfg.get("far_band"))
 
 
-def build_engine(cfg: dict, occupancy_mode: str = "rule", classifier=None):
+def build_engine(cfg: dict, occupancy_mode: str = "rule", classifier=None, collision_model: str = None):
+    """collision_model: path to LightGBM weights -> ML collision mode (as the dashboard does)."""
     from src.spatial_engine import SpatialEngine
-    return SpatialEngine(config_path=cfg["config"], occupancy_mode=occupancy_mode,
-                         slot_classifier=classifier, top_down=cfg["aerial"], oblique=cfg["oblique"])
+    engine = SpatialEngine(config_path=cfg["config"], occupancy_mode=occupancy_mode,
+                           slot_classifier=classifier, top_down=cfg["aerial"], oblique=cfg["oblique"],
+                           collision_mode="ml" if collision_model else "rule")
+    if collision_model:
+        from src.collision_model import CollisionModel
+        engine.collision_model = CollisionModel(collision_model, pixel_to_metre_scale=1.0 / engine.px_per_metre)
+    return engine
 
 
 class NullVisualizer:

@@ -1,5 +1,5 @@
 # Collision / near-miss model evaluation
-Trained on `data\sim\trajectories.parquet`, 1142936 train rows, 411519 held-out-range rows, 125620 random-val rows.
+Trained on `data/sim/trajectories_v3.parquet` (v3: smoothed velocity, runtime-style heading, parked pairs 2.4-8 m apart), 1380990 train rows, 338692 held-out-range rows, 144516 random-val rows.
 Features used (metric simulator only; `overlap_iou` from the full F1 spec needs real pixel boxes and is added at runtime integration, not here).
 
 ## Held-out parameter range (B_speed>5)
@@ -8,43 +8,43 @@ Features used (metric simulator only; `overlap_iou` from the full F1 spec needs 
 ```
               precision    recall  f1-score   support
 
-      NORMAL       0.98      0.81      0.89    388353
-   NEAR_MISS       0.08      0.35      0.14      9903
-   COLLISION       0.21      0.79      0.33     13263
+      NORMAL       1.00      0.91      0.95    322914
+   NEAR_MISS       0.19      0.55      0.28      8342
+   COLLISION       0.30      0.76      0.43      7436
 
-    accuracy                           0.80    411519
-   macro avg       0.42      0.65      0.45    411519
-weighted avg       0.93      0.80      0.85    411519
+    accuracy                           0.90    338692
+   macro avg       0.50      0.74      0.56    338692
+weighted avg       0.96      0.90      0.93    338692
 
 ```
 Confusion matrix (rows=true, cols=pred, order NORMAL/NEAR_MISS/COLLISION):
 ```
-[[314075  36914  37364]
- [  4061   3515   2327]
- [  1892    945  10426]]
+[[295324  17704   9886]
+ [   329   4548   3465]
+ [   238   1543   5655]]
 ```
-Mean lead time before t_event: 0.80 s
+Mean lead time before t_event: 0.87 s
 
 ### Rule (ported to metres)
 ```
               precision    recall  f1-score   support
 
-      NORMAL       0.95      1.00      0.97    388353
-   NEAR_MISS       0.31      0.10      0.16      9903
-   COLLISION       0.17      0.01      0.01     13263
+      NORMAL       0.95      1.00      0.97    322914
+   NEAR_MISS       0.17      0.04      0.07      8342
+   COLLISION       0.13      0.00      0.00      7436
 
-    accuracy                           0.94    411519
-   macro avg       0.48      0.37      0.38    411519
-weighted avg       0.91      0.94      0.92    411519
+    accuracy                           0.95    338692
+   macro avg       0.42      0.35      0.35    338692
+weighted avg       0.92      0.95      0.93    338692
 
 ```
 Confusion matrix (rows=true, cols=pred, order NORMAL/NEAR_MISS/COLLISION):
 ```
-[[386755   1513     85]
- [  8570   1030    303]
- [ 12427    757     79]]
+[[321420   1390    104]
+ [  7980    342     20]
+ [  7171    247     18]]
 ```
-Mean lead time before t_event: -0.21 s
+Mean lead time before t_event: -0.40 s
 
 ## Random validation split
 
@@ -52,48 +52,48 @@ Mean lead time before t_event: -0.21 s
 ```
               precision    recall  f1-score   support
 
-      NORMAL       0.99      0.80      0.88    119620
-   NEAR_MISS       0.08      0.45      0.13      2011
-   COLLISION       0.19      0.85      0.31      3989
+      NORMAL       1.00      0.94      0.97    141279
+   NEAR_MISS       0.13      0.73      0.22      1258
+   COLLISION       0.34      0.74      0.46      1979
 
-    accuracy                           0.79    125620
-   macro avg       0.42      0.70      0.44    125620
-weighted avg       0.95      0.79      0.85    125620
+    accuracy                           0.94    144516
+   macro avg       0.49      0.80      0.55    144516
+weighted avg       0.98      0.94      0.96    144516
 
 ```
 Confusion matrix (rows=true, cols=pred, order NORMAL/NEAR_MISS/COLLISION):
 ```
-[[95301 10394 13925]
- [  528   906   577]
- [  182   436  3371]]
+[[133010   5676   2593]
+ [    40    919    299]
+ [    32    488   1459]]
 ```
-Mean lead time before t_event: 1.25 s
+Mean lead time before t_event: 0.88 s
 
 ### Rule (ported to metres)
 ```
               precision    recall  f1-score   support
 
-      NORMAL       0.96      1.00      0.98    119620
-   NEAR_MISS       0.32      0.16      0.22      2011
-   COLLISION       0.21      0.01      0.02      3989
+      NORMAL       0.98      0.95      0.96    141279
+   NEAR_MISS       0.01      0.03      0.01      1258
+   COLLISION       0.01      0.00      0.00      1979
 
-    accuracy                           0.95    125620
-   macro avg       0.50      0.39      0.40    125620
-weighted avg       0.92      0.95      0.93    125620
+    accuracy                           0.93    144516
+   macro avg       0.33      0.33      0.33    144516
+weighted avg       0.96      0.93      0.94    144516
 
 ```
 Confusion matrix (rows=true, cols=pred, order NORMAL/NEAR_MISS/COLLISION):
 ```
-[[119194    394     32]
- [  1583    330     98]
- [  3654    300     35]]
+[[134470   6474    335]
+ [  1218     37      3]
+ [  1900     75      4]]
 ```
-Mean lead time before t_event: -0.04 s
+Mean lead time before t_event: -0.43 s
 
 ## Feature importance (top 6, gain)
-- `d`: 8712950
-- `decel_a`: 1233249
-- `decel_b`: 1192632
-- `v_close`: 1167599
-- `reversing_b`: 651471
-- `speed_a`: 457524
+- `v_close`: 9058743
+- `d`: 4665233
+- `speed_b`: 2692930
+- `ttc_min_1s`: 2039760
+- `speed_a`: 1522622
+- `heading_rel`: 698710

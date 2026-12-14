@@ -7,12 +7,14 @@ offline training (on simulated trajectories) and at runtime (on real tracked pos
 """
 
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 
 CAR_DISC_RADIUS_M = 1.2  # approximates each car as a disc of this radius for TTC
 TTC_CAP_S = 10.0
+VEL_WINDOW_S = 0.5       # velocity = least-squares slope over this trailing window
+HEADING_MIN_SPEED = 0.5  # m/s: slower than this, the direction of travel is noise
 
 
 @dataclass
@@ -38,40 +40,54 @@ class TrackHistory:
     def latest(self) -> TrackSample:
         return self.samples[-1]
 
+    def push_position(self, t: float, x: float, y: float, window_s: float = 1.0):
+        """Push a position whose heading is not observed (a tracked box): the heading is the
+        smoothed direction of travel while the car moves faster than HEADING_MIN_SPEED,
+        else the previous heading is kept. Training uses this too, so the model sees
+        headings the same way at runtime as in training."""
+        heading = self.latest.heading if self.samples else 0.0
+        self.push(TrackSample(t=t, x=x, y=y, heading=heading), window_s)
+        v = self.velocity()
+        if np.linalg.norm(v) > HEADING_MIN_SPEED:
+            self.samples[-1].heading = float(np.arctan2(v[1], v[0]))
+
+    def _fit_velocity(self, t_from: float, t_to: float) -> Optional[np.ndarray]:
+        """Least-squares velocity of the samples with t_from <= t <= t_to (None if < 2)."""
+        pts = [s for s in self.samples if t_from - 1e-9 <= s.t <= t_to + 1e-9]
+        if len(pts) < 2:
+            return None
+        t = np.array([s.t for s in pts])
+        if t[-1] - t[0] <= 0:
+            return None
+        tc = t - t.mean()
+        den = float(tc @ tc)
+        vx = float(tc @ np.array([s.x for s in pts])) / den
+        vy = float(tc @ np.array([s.y for s in pts])) / den
+        return np.array([vx, vy])
+
     def velocity(self) -> np.ndarray:
-        """Finite-difference velocity from the two most recent samples."""
+        """Velocity fitted over the last VEL_WINDOW_S (least squares, so position noise of
+        a few tens of cm does not read as metres per second the way a two-frame difference does)."""
         if len(self.samples) < 2:
             return np.zeros(2)
-        a, b = self.samples[-2], self.samples[-1]
-        dt = b.t - a.t
-        if dt <= 0:
-            return np.zeros(2)
-        return np.array([(b.x - a.x) / dt, (b.y - a.y) / dt])
+        v = self._fit_velocity(self.latest.t - VEL_WINDOW_S, self.latest.t)
+        return np.zeros(2) if v is None else v
 
     def speed(self) -> float:
         return float(np.linalg.norm(self.velocity()))
 
     def max_decel_last(self, window_s: float = 0.5) -> float:
-        """Max braking (speed drop per second) over the given trailing window."""
-        pts = [s for s in self.samples if s.t >= self.latest.t - window_s]
-        if len(pts) < 3:
+        """Braking (speed drop per second) between the two halves of the trailing window,
+        each half's speed fitted by least squares. 0 when the car keeps speed or speeds up."""
+        if len(self.samples) < 4:
             return 0.0
-        speeds = []
-        for i in range(1, len(pts)):
-            dt = pts[i].t - pts[i - 1].t
-            if dt <= 0:
-                continue
-            v = np.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) / dt
-            speeds.append((pts[i].t, v))
-        if len(speeds) < 2:
+        t1 = self.latest.t
+        half = window_s / 2
+        early = self._fit_velocity(t1 - window_s - half, t1 - half)
+        late = self._fit_velocity(t1 - half, t1)
+        if early is None or late is None:
             return 0.0
-        decel = 0.0
-        for i in range(1, len(speeds)):
-            dt = speeds[i][0] - speeds[i - 1][0]
-            if dt <= 0:
-                continue
-            decel = max(decel, (speeds[i - 1][1] - speeds[i][1]) / dt)
-        return decel
+        return max(0.0, float(np.linalg.norm(early) - np.linalg.norm(late)) / half)
 
     def is_reversing(self) -> bool:
         """True if velocity points opposite to the car's heading (reversing)."""

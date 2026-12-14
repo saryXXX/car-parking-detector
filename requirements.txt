@@ -14,4 +14,7 @@ Pillow>=9.0.0
 matplotlib>=3.7.0
 tqdm>=4.65.0
 requests>=2.28.0
+# Local LLM assistant (optional at runtime: needs Ollama + `ollama pull qwen3.5:4b`)
+ollama>=0.6
+pydantic>=2.0
 

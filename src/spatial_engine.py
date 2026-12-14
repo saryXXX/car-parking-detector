@@ -39,7 +39,10 @@ class SpatialEngine:
         top_down: bool = False,
         oblique: bool = False,
         straddle_min_sec: float = 0.5,
+        lanes_required: bool = False,
     ):
+        # True for real footage: "lane blocked" needs a lane zone in the config.
+        self.lanes_required = lanes_required
         self.config_path = config_path
         # Oblique real camera (pole / building mounted, looking across the lot): a car's
         # roof projects onto the bay behind it and boxes of cars at different depths overlap
@@ -58,6 +61,21 @@ class SpatialEngine:
         # Oblique view: two cars are side by side on the ground only if their bottom edges
         # differ by less than this fraction of the smaller box height.
         self.OBLIQUE_SAME_DEPTH = 0.2
+        # Oblique view WITH a ground calibration (config "ground_homography", written by
+        # tools/calibrate_ground.py): pairs are compared in metres on the ground instead.
+        # Ground point = bottom-centre of the box (the car's nearest ground contact).
+        # Ground point = the car's nearest ground contact, not its centre, and a car is
+        # ~4.5 m long: two cars touching end to end have ground points up to ~5 m apart.
+        # Further than that they cannot touch (a car passing BEHIND a parked one).
+        self.GROUND_SAME_SPOT_M = 5.0
+        self.GROUND_NEAR_MISS_GAP_M = 1.0  # gap between the two cars' ground bands, in metres
+        self.GROUND_MIN_CLOSING_M = 0.5
+        self.GROUND_MIN_CLOSING_MPS = 1.0
+        # Far from the camera one pixel covers many centimetres, and box jitter (~2-3 px) looks
+        # like motion: on the commercial lot two cars parked ~150 m away "collided" at 2 m/s.
+        # So metres are used only where a pixel is < 20 cm, and the closing needed grows with it.
+        self.GROUND_MAX_M_PER_PX = 0.20
+        self.GROUND_JITTER_PX = 6.0      # closing distance must beat this many pixels of jitter
         # A car must stay across two bays this long before it is reported as bad parking
         # (shorter runs were one-frame blips on distant bays).
         self.straddle_min_sec = straddle_min_sec
@@ -69,7 +87,7 @@ class SpatialEngine:
         self.collision_dist_threshold = collision_dist_threshold
         self.near_miss_dist_threshold = near_miss_dist_threshold
         self.fps = fps
-        assert occupancy_mode in ("rule", "cnn", "fusion")
+        assert occupancy_mode in ("rule", "cnn", "fusion", "either")
         self.occupancy_mode = occupancy_mode
         self.slot_classifier = slot_classifier
         assert collision_mode in ("rule", "ml")
@@ -79,6 +97,7 @@ class SpatialEngine:
         self.slots = []
         self.lane_zones: List[Dict] = []
         self._config_px_per_metre: Optional[float] = None
+        self.ground_to_m: Optional[np.ndarray] = None  # frame-0 image -> metres, if calibrated
         self._load_config()
         # Explicit arg > calibrated value from the config file (src/calibrate.py --ref-metres) > 75px/m fallback.
         self.px_per_metre = px_per_metre or self._config_px_per_metre or 75.0
@@ -116,6 +135,9 @@ class SpatialEngine:
             self.slots = raw["slots"]
             self._config_px_per_metre = raw.get("px_per_metre")
             self.lane_zones = raw.get("lane_zones", [])
+            gh = raw.get("ground_homography") or {}
+            if gh.get("image_to_metres"):
+                self.ground_to_m = np.asarray(gh["image_to_metres"], dtype=np.float64)
         else:
             self.slots = raw
             self.lane_zones = []
@@ -230,6 +252,19 @@ class SpatialEngine:
         return cv2.countNonZero(cv2.bitwise_and(veh_mask, slot_mask)) / area
 
     @staticmethod
+    def same_vehicle(b1, b2) -> bool:
+        """Two boxes on ONE car: same left and right edges (> 90 % horizontal overlap, widths
+        within 15 %) and overlapping over at least 40 % of the shorter box's height. Seen on
+        the commercial lot as a box on a car's upper half next to the box on the whole car."""
+        w1, w2 = b1[2] - b1[0], b2[2] - b2[0]
+        h1, h2 = b1[3] - b1[1], b2[3] - b2[1]
+        if min(w1, w2, h1, h2) <= 0 or abs(w1 - w2) > 0.15 * max(w1, w2):
+            return False
+        ix = min(b1[2], b2[2]) - max(b1[0], b2[0])
+        iy = min(b1[3], b2[3]) - max(b1[1], b2[1])
+        return ix > 0.9 * min(w1, w2) and iy > 0.4 * min(h1, h2)
+
+    @staticmethod
     def time_to_overlap(b1, v1, b2, v2, horizon: float, margin: float) -> Optional[float]:
         """Earliest t in [0, horizon] s at which b1 and b2 (each grown by `margin` px), moving
         at constant velocities v1/v2 (px/s), overlap -- or None. Swept-box test per axis."""
@@ -280,7 +315,7 @@ class SpatialEngine:
         # Only computed when a frame is supplied and mode requires it; the classifier
         # itself caches across every_n_frames, so this stays cheap.
         p_cnn: Dict[int, float] = {}
-        if self.occupancy_mode in ("cnn", "fusion") and self.slot_classifier is not None and frame is not None:
+        if self.occupancy_mode in ("cnn", "fusion", "either") and self.slot_classifier is not None and frame is not None:
             p_cnn = self.slot_classifier.predict(frame, active_slots)
 
         instant_assignments: Dict[int, Optional[int]] = {s["id"]: None for s in active_slots}
@@ -389,6 +424,10 @@ class SpatialEngine:
                 push_value = float(is_present)
             elif self.occupancy_mode == "cnn":
                 push_value = p_cnn[sid]
+            elif self.occupancy_mode == "either":
+                # A car detected in the bay, OR the bay does not look empty (a parked car
+                # the detector missed). Used with the appearance classifier.
+                push_value = max(float(is_present), p_cnn[sid])
             else:  # fusion
                 push_value = 0.6 * p_cnn[sid] + 0.4 * float(is_present)
             self.history[sid].append(push_value)
@@ -451,6 +490,17 @@ class SpatialEngine:
                 self.smoothed_velocities[cid] = (0.0, 0.0)
 
             self.prev_positions[cid] = (cx, cy, current_time)
+            if self.ground_to_m is not None:
+                # Bottom-centre in frame-0 coordinates, then metres on the ground.
+                p = np.array([(bbox[0] + bbox[2]) / 2.0, bbox[3], 1.0])
+                if H_inv is not None:
+                    p = H_inv @ p
+                    p = p / p[2]
+                gs = (self.ground_to_m @ np.c_[p, p + [1.0, 0, 0], p + [0, 1.0, 0]]).T
+                gs = gs[:, :2] / gs[:, 2:]
+                veh["ground_m"] = (float(gs[0, 0]), float(gs[0, 1]))
+                # metres covered by one pixel here (in the frame-0 image)
+                veh["ground_m_per_px"] = float(max(np.hypot(*(gs[1] - gs[0])), np.hypot(*(gs[2] - gs[0]))))
 
         # 4. Surveillance de voie (voitures arrêtées dans la voie de circulation)
         # When lane_zones are configured (see src/calibrate.py), a car only counts as a lane
@@ -459,13 +509,18 @@ class SpatialEngine:
         # single parking space defined; without this check, any car legitimately parked in an
         # unconfigured space got flagged as "blocking the lane" just because it wasn't in our
         # (incomplete) slot list. Configs with no lane_zones keep the old permissive behavior
-        # (built for the single-lane synthetic simulations, where it's unambiguous).
+        # (built for the single-lane synthetic simulations, where it's unambiguous) unless
+        # lanes_required: real footage without lane zones then raises no obstruction at all
+        # (an auto-built slot map misses many bays, and every parked car outside it was
+        # flagged -- 33 false "lane blocked" incidents on a 15 s drone clip).
         obstruction_alerts = []
         active_lane_cars = []
 
         for veh in tracked_vehicles:
             car_id = veh["id"]
             if car_id in cars_in_slots:
+                continue
+            if self.lanes_required and not self.lane_zones:
                 continue
             if self.lane_zones:
                 px, py = self.get_bottom_contact_point(veh["bbox"])
@@ -512,11 +567,21 @@ class SpatialEngine:
 
         if self.collision_mode == "ml" and self.collision_model is not None:
             for veh in tracked_vehicles:
-                self.collision_model.update_track(veh["id"], veh["bbox"], current_time)
+                # Calibrated camera: real metres on the ground instead of the 75 px/m guess.
+                self.collision_model.update_track(veh["id"], veh["bbox"], current_time,
+                                                  ground_m=veh.get("ground_m"))
             close_pairs = []
             for i in range(n_veh):
                 for j in range(i + 1, n_veh):
                     v1, v2 = tracked_vehicles[i], tracked_vehicles[j]
+                    # Same as the rule mode: two cars both parked in their bays cannot crash.
+                    if v1["id"] in cars_in_slots and v2["id"] in cars_in_slots:
+                        continue
+                    if "ground_m" in v1 and "ground_m" in v2:
+                        if np.hypot(v1["ground_m"][0] - v2["ground_m"][0],
+                                    v1["ground_m"][1] - v2["ground_m"][1]) < 8.0:
+                            close_pairs.append((v1["id"], v2["id"]))
+                        continue
                     b1, b2 = v1["bbox"], v2["bbox"]
                     cx1, cy1 = (b1[0] + b1[2]) / 2.0, (b1[1] + b1[3]) / 2.0
                     cx2, cy2 = (b2[0] + b2[2]) / 2.0, (b2[1] + b2[3]) / 2.0
@@ -573,7 +638,32 @@ class SpatialEngine:
             cx2, cy2 = (b2[0] + b2[2]) / 2.0, (b2[1] + b2[3]) / 2.0
             dist_centers = np.hypot(cx1 - cx2, cy1 - cy2)
             same_depth = True
-            if self.top_down:
+            pair_min_closing, pair_min_speed = min_closing_px, min_closing_speed
+            ground_dist = None
+            if self.oblique and self.same_vehicle(b1, b2):
+                continue  # one car detected twice (e.g. its roof and its whole body)
+            ground_res = max(v1.get("ground_m_per_px", np.inf), v2.get("ground_m_per_px", np.inf))
+            if self.oblique and ground_res <= self.GROUND_MAX_M_PER_PX:
+                ground_dist = float(np.hypot(v1["ground_m"][0] - v2["ground_m"][0],
+                                             v1["ground_m"][1] - v2["ground_m"][1]))
+            if ground_dist is not None:
+                # Calibrated oblique camera: compare the cars on the ground, in metres. A car
+                # passing behind a parked one overlaps it on screen but is metres away.
+                b1 = (b1[0], b1[3] - 0.3 * (b1[3] - b1[1]), b1[2], b1[3])
+                b2 = (b2[0], b2[3] - 0.3 * (b2[3] - b2[1]), b2[2], b2[3])
+                same_depth = ground_dist < self.GROUND_SAME_SPOT_M
+                px_gap = float(np.hypot(max(0.0, max(b1[0], b2[0]) - min(b1[2], b2[2])),
+                                        max(0.0, max(b1[1], b2[1]) - min(b1[3], b2[3]))))
+                gap_m = px_gap * ground_res  # on-screen gap between ground bands, in metres
+                is_contact_zone = False
+                is_near_zone = same_depth and gap_m < self.GROUND_NEAR_MISS_GAP_M
+                # The closing test follows the band gap in metres (as the pixel rule follows
+                # the gap in pixels): a car driving alongside keeps a constant gap.
+                dist_centers = gap_m
+                jitter_m = self.GROUND_JITTER_PX * ground_res
+                pair_min_closing = max(self.GROUND_MIN_CLOSING_M, jitter_m)
+                pair_min_speed = max(self.GROUND_MIN_CLOSING_MPS, 2.0 * jitter_m)
+            elif self.top_down:
                 # Bird's-eye view: what matters is the gap between the car outlines, not
                 # their centres -- a car driving down the aisle past a parked one keeps a
                 # full lane width of clearance even though their centres are close.
@@ -633,25 +723,31 @@ class SpatialEngine:
 
                 # CONDITION COLLISION PHYSIQUE :
                 # Rapprochement réel net (>= 20px) ET (contact direct ou overlap significatif)
-                if same_depth and (overlap_ratio > 0.20 or is_contact_zone) and (delta_d < -min_closing_px and closing_speed < -min_closing_speed):
+                closing = delta_d < -pair_min_closing and closing_speed < -pair_min_speed
+                # "dist" stays in pixels (board, reports); calibrated pairs add metres.
+                shown_dist = px_gap if ground_dist is not None else dist_centers
+                extra = {"dist_m": round(ground_dist, 2)} if ground_dist is not None else {}
+                if same_depth and (overlap_ratio > 0.20 or is_contact_zone) and closing:
                     collision_alerts.append({
                         "type": "COLLISION",
                         "car1_id": c1_id,
                         "car2_id": c2_id,
-                        "dist": dist_centers,
+                        "dist": shown_dist,
                         "closing_speed": abs(closing_speed),
-                        "pos": (int((cx1 + cx2) / 2), int((cy1 + cy2) / 2))
+                        "pos": (int((cx1 + cx2) / 2), int((cy1 + cy2) / 2)),
+                        **extra,
                     })
                 # CONDITION NEAR-MISS :
                 # Distance d'alerte (< 120px) ET rapprochement rapide net (delta_d < -20px)
-                elif is_near_zone and (delta_d < -min_closing_px and closing_speed < -min_closing_speed):
+                elif is_near_zone and closing:
                     collision_alerts.append({
                         "type": "NEAR_MISS",
                         "car1_id": c1_id,
                         "car2_id": c2_id,
-                        "dist": dist_centers,
+                        "dist": shown_dist,
                         "closing_speed": abs(closing_speed),
-                        "pos": (int((cx1 + cx2) / 2), int((cy1 + cy2) / 2))
+                        "pos": (int((cx1 + cx2) / 2), int((cy1 + cy2) / 2)),
+                        **extra,
                     })
 
         if self.collision_mode != "ml" or self.collision_model is None:

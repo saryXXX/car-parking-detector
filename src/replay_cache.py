@@ -63,7 +63,11 @@ def ui_record(analytics: Dict) -> Dict:
         "occupied": occupied,
         "dwell": {str(sid): [None if dwell.get(sid, {}).get("car_id") is None else int(dwell[sid]["car_id"]),
                              float(dwell.get(sid, {}).get("elapsed_seconds", 0.0))] for sid in occupied},
-        "collisions": [{"type": c["type"], "car1_id": int(c["car1_id"]), "car2_id": int(c["car2_id"])}
+        # Measurements ride along for the event log / LLM review (src/event_recorder.py).
+        "collisions": [{"type": c["type"], "car1_id": int(c["car1_id"]), "car2_id": int(c["car2_id"]),
+                        "source": c.get("source", "rule"),
+                        **{k: round(float(c[k]), 3) for k in ("dist", "dist_m", "closing_speed", "p_collision", "ttc_s")
+                           if c.get(k) is not None}}
                        for c in analytics.get("collision_alerts", [])],
         "straddles": [{"car_id": int(s["car_id"]), "slot_ids": [int(i) for i in s["slot_ids"]],
                        "duration": float(s.get("duration", 0.0))}

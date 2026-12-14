@@ -54,3 +54,26 @@ def test_reversing_detection():
 
     h2 = make_history([(0.0, 5.0, 0.0), (0.1, 5.1, 0.0)], heading=0.0)
     assert h2.is_reversing() is False
+
+
+def test_position_noise_does_not_read_as_speed():
+    # A parked car seen with 15 cm of tracking jitter at 25 fps: a two-frame difference
+    # reads that as several m/s; the windowed fit should stay well under 1 m/s.
+    rng = np.random.default_rng(0)
+    speeds = []
+    for _ in range(20):
+        h = TrackHistory()
+        for i in range(25):
+            h.push_position(i / 25, rng.normal(0, 0.15), 8.5 + rng.normal(0, 0.15))
+        speeds.append(h.speed())
+    assert np.median(speeds) < 0.6
+
+
+def test_push_position_takes_heading_from_motion_and_holds_it_when_still():
+    h = TrackHistory()
+    for i in range(10):
+        h.push_position(i / 10, 0.0, -2.0 * i / 10)  # driving towards -y at 2 m/s
+    assert h.latest.heading == pytest.approx(-math.pi / 2, abs=0.05)
+    for i in range(10, 20):
+        h.push_position(i / 10, 0.0, -1.8)  # stopped: heading is kept, not reset
+    assert h.latest.heading == pytest.approx(-math.pi / 2, abs=0.05)

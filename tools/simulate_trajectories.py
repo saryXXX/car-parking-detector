@@ -5,16 +5,23 @@ World: metric 2D plane. One aisle along x (y in [0, 6] m), slots 2.5 m wide x 5 
 on both sides. Cars are oriented rectangles 1.8 m x 4.5 m with a simple kinematic model
 (bounded acceleration / braking).
 
-Two cars per sample:
-  - Car A reverses out of a random slot into the aisle (speed 0.5-2.5 m/s), and may
-    brake when car B gets close.
-  - Car B drives along the aisle (speed 2-6 m/s), and may brake when TTC to A drops
-    below a threshold.
+Two cars per sample, in one of three scenes:
+  - reverse_out (60 %): car A reverses out of a random slot into the aisle (0.5-2.5 m/s)
+    and may brake when car B gets close; car B drives along the aisle (2-6 m/s) and may
+    brake when TTC to A drops below a threshold.
+  - drive_past (20 %): car A stays parked in its slot, car B drives along the aisle.
+  - parked_pair (20 %): both cars parked, 2.4-8 m apart in a row or across the aisle.
+The last two are everyday NORMAL situations the first version never showed the model, so
+"two cars still and close" sat next to the frames just before a crash and a parked pair
+4 m apart scored p(collision) = 0.83.
 
 Labels come from exact geometry on the noise-free trajectory (shapely), never from a
 hand-tuned rule:
   COLLISION  if the two rectangles ever intersect
-  NEAR_MISS  if min distance < 1.0 m or min TTC < 1.5 s, without contact
+  NEAR_MISS  if, while the cars move relative to each other (> 0.3 m/s), the gap between
+             the rectangles drops below 1.0 m or the TTC below 1.5 s, without contact
+             (the first version measured the gap between 1.2 m discs and needed no motion,
+             so two cars parked side by side counted as a near miss)
   NORMAL     otherwise
 
 Output: data/sim/trajectories.parquet, columns:
@@ -39,6 +46,9 @@ SLOT_DEPTH, SLOT_WIDTH = 5.0, 2.5
 MAX_ACCEL, MAX_BRAKE = 2.5, 6.0
 NEAR_MISS_DIST_M = 1.0
 NEAR_MISS_TTC_S = 1.5
+MIN_REL_SPEED = 0.3  # m/s: below this the pair is not moving relative to each other
+SCENES = (("reverse_out", 0.6), ("drive_past", 0.2), ("parked_pair", 0.2))
+PARKED_Y = AISLE_Y + CAR_LEN / 2 + 0.3  # centre of a car parked nose-in above the aisle
 
 
 def car_polygon(x, y, heading):
@@ -71,11 +81,13 @@ def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brak
     n_steps = int(duration * fps)
     dt = 1.0 / fps
 
+    scene = str(rng.choice([n for n, _ in SCENES], p=[w for _, w in SCENES]))
+
     # Car A: reverses out of a slot (starts in a slot, moves toward the aisle centre line)
     slot_x = rng.uniform(-10, 10)
-    a_speed = rng.uniform(0.5, 2.5)
+    a_speed = rng.uniform(0.5, 2.5) if scene == "reverse_out" else 0.0
     a_heading = np.pi / 2  # moving toward +y (out of slot) initially
-    ax, ay = slot_x, SLOT_DEPTH
+    ax, ay = slot_x, (SLOT_DEPTH if scene == "reverse_out" else PARKED_Y)
     a_braking_from = None
     a_brake_trigger_dist = rng.uniform(3, 12) if rng.random() < p_brake_a else None
 
@@ -86,6 +98,15 @@ def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brak
     bx, by = b_x0, rng.uniform(1.8, AISLE_Y - 1.8)
     b_heading = 0.0 if rng.random() < 0.5 else np.pi
     b_dir = 1.0 if b_heading == 0.0 else -1.0
+    if scene == "parked_pair":
+        b_speed0 = 0.0
+        if rng.random() < 0.5:   # same row, 2.4 to 8 m centre to centre: any bay width, a gap
+            # bay between them, and the calibration error a real camera adds on top
+            gap = rng.uniform(SLOT_WIDTH - 0.1, 8.0)
+            bx, by, b_heading = slot_x + rng.choice([-1, 1]) * gap, PARKED_Y, np.pi / 2
+        else:                    # across the aisle, facing it or a few metres along
+            bx, by, b_heading = slot_x + rng.uniform(-4.0, 4.0), -(CAR_LEN / 2 + 0.3), np.pi / 2
+        a_heading = np.pi / 2
     b_speed = b_speed0
     b_ttc_trigger = rng.uniform(1, 3) if rng.random() < p_brake_b else None
 
@@ -99,10 +120,8 @@ def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brak
         v_a = np.array([0.0, av])
         v_b = np.array([b_dir * bv, 0.0])
         v_rel = v_b - v_a
-        dist = float(np.linalg.norm(p_rel)) - 2 * 1.2  # approx surface gap
+        dist = float(np.linalg.norm(p_rel)) - 2 * 1.2  # disc gap: drives the braking logic below
         ttc = ttc_discs(p_rel, v_rel)
-        min_dist = min(min_dist, max(0.0, dist))
-        min_ttc = min(min_ttc, ttc)
 
         poly_a = car_polygon(ax, ay, a_heading)
         poly_b = car_polygon(bx, by, b_heading)
@@ -110,8 +129,12 @@ def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brak
             collided = True
             event_frame = event_frame or f
             break
-        if dist < NEAR_MISS_DIST_M or ttc < NEAR_MISS_TTC_S:
-            event_frame = event_frame if event_frame is not None else f
+        if np.linalg.norm(v_rel) > MIN_REL_SPEED:  # a near miss needs the cars to be moving
+            gap = float(poly_a.distance(poly_b))
+            min_dist = min(min_dist, gap)
+            min_ttc = min(min_ttc, ttc)
+            if gap < NEAR_MISS_DIST_M or ttc < NEAR_MISS_TTC_S:
+                event_frame = event_frame if event_frame is not None else f
 
         rows.append((sample_id, f, t, "A", ax, ay, 0.0, av, a_heading))
         rows.append((sample_id, f, t, "B", bx, by, b_dir * bv, 0.0, b_heading))
@@ -152,7 +175,8 @@ def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brak
     keep = rng.random(len(df)) > drop_frac
     df = df[keep].reset_index(drop=True)
 
-    meta = dict(A_speed=a_speed, B_speed=b_speed0, fps=fps)
+    df["scene"] = scene
+    meta = dict(A_speed=a_speed, B_speed=b_speed0, fps=fps, scene=scene)
     return df, meta
 
 

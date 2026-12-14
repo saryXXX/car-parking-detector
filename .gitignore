@@ -72,3 +72,11 @@ Thumbs.db
 configs/*.backup.json
 data/gt/*backup*.csv
 data/gt/*.before-*.csv
+
+# Event log + alert keyframes (local history, rebuilt by running videos)
+data/events*.db*
+data/events*/
+
+# Operator edits of the dispatcher rulebook / instruction of the day (defaults live in prompts/)
+data/parking_policy.md
+data/parking_consigne.txt

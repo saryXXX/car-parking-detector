@@ -3864,5 +3864,27 @@
         ]
       ]
     }
-  ]
+  ],
+  "ground_homography": {
+    "image_to_metres": [
+      [
+        -0.0750619145,
+        0.1187936635,
+        -32.8378831282
+      ],
+      [
+        -0.069225325,
+        -0.1450341689,
+        133.4196333062
+      ],
+      [
+        -5.58033e-05,
+        -0.0089071416,
+        1.0
+      ]
+    ],
+    "image": "frame 0 at 1280x720 (same coordinates as the slot polygons)",
+    "method": "tools/calibrate_ground.py: corners of the painted bays A*/B*, bay 2.4 m x 4.8 m",
+    "check": "fit on one row, predict the other: mean corner error 0.11-0.14 m"
+  }
 }
