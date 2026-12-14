@@ -3,7 +3,7 @@ lane obstruction, collision / near-miss, and the geometry helpers they rely on."
 
 import pytest
 
-from src.spatial_engine import SpatialEngine
+from src.analytics.spatial_engine import SpatialEngine
 
 FPS = 30.0
 # Two side-by-side bays sharing the line x = 200.

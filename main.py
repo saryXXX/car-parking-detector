@@ -13,10 +13,10 @@ import time
 import cv2
 import numpy as np
 
-from src.spatial_engine import SpatialEngine
-from src.tracker import VehicleTracker
-from src.visualizer import ParkingVisualizer
-from src.motion_compensator import CameraMotionCompensator
+from src.analytics.spatial_engine import SpatialEngine
+from src.detection.tracker import VehicleTracker
+from src.video.visualizer import ParkingVisualizer
+from src.detection.motion_compensator import CameraMotionCompensator
 
 
 def run_scenario_1_proper_parking(engine: SpatialEngine, visualizer: ParkingVisualizer):

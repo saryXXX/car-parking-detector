@@ -48,7 +48,8 @@
 - it detects every vehicle and follows it with a **persistent ID**;
 - it keeps a live map of **free 🟢 / occupied 🔴** bays;
 - it turns the tracks into signals: **dwell time, overstays, cars parked across two bays, cars blocking a lane, near misses and collisions**;
-- it shows all of this in a **Streamlit dashboard**, with an **incident log**.
+- it shows all of this in a **Streamlit dashboard**, with an **incident log**;
+- it keeps a **history** of every analysis, checks each alert's geometry, and a local **LLM dispatcher decides** what to do about each incident (priority + action) from a rulebook written in French.
 
 ```mermaid
 flowchart LR
@@ -66,14 +67,20 @@ flowchart LR
     A --> I["IncidentLog"]
     C --> I
     I --> UI["🖥️ Dashboard<br/>annotated video + counters + incident board"]
+    I --> L[("Event log<br/>data/events.db")]
+    L --> GC["📐 Geometric check<br/>of each alert"]
+    L --> D["⚖️ LLM dispatcher<br/>priority + action"]
+    GC --> D
+    D --> UI
 ```
 
-**The two real videos we test on** (free Pexels clips, 4K):
+**The real videos we test on** (two free Pexels 4K clips, plus a real crash):
 
 | Name in code | Video | Camera | Slots |
 |---|---|---|---|
 | `r1` | Commercial lot, `14292633_3840_2160_30fps.mp4` | Oblique (pole / building) | 135 |
 | `r2` | Drone's-eye view, `4196207-uhd_3840_2160_24fps.mp4` | Top-down drone | 235 |
+| `j1` | Public-domain CCTV rear-end collision (Jilin, 2025), `jilin_cctv_collision_2025-03-11.webm` | Oblique street camera | 11 |
 
 Plus **4 simulated scenarios** (proper parking, line straddling, near miss, collision) and **any video you upload**.
 
@@ -85,7 +92,7 @@ Plus **4 simulated scenarios** (proper parking, line straddling, near miss, coll
 <summary><b>2.1 🚗 Vehicle detection</b> — finding every car in a frame</summary>
 <br/>
 
-**File:** [`src/tracker.py`](../src/tracker.py), [`src/aerial_detector.py`](../src/aerial_detector.py)
+**File:** [`src/detection/tracker.py`](../src/detection/tracker.py), [`src/detection/aerial_detector.py`](../src/detection/aerial_detector.py)
 
 There are three detection paths, chosen by the camera:
 
@@ -117,7 +124,7 @@ Key ideas:
 <summary><b>2.2 🎯 Tracking with persistent IDs (+ ghost filter)</b></summary>
 <br/>
 
-**File:** [`src/tracker.py`](../src/tracker.py) → `track()`, `_drop_ghosts()`
+**File:** [`src/detection/tracker.py`](../src/detection/tracker.py) → `track()`, `_drop_ghosts()`
 
 1. Detections go to **ByteTrack**, which matches them to existing tracks by IoU, in two rounds: high-score boxes first, then low-score boxes. The second round is why a half-hidden parked car keeps its ID.
 2. **Ghost filter.** A second, partial detection over a parked car (its roof, half its body) used to start a new track for 1–3 frames, and that "ghost" stole the bay. Now a track **younger than 0.5 s** that sits **≥ 60 % inside** an established track is hidden.
@@ -130,7 +137,7 @@ Result: parked cars that keep one ID on the drone video went from **89.3 % → 9
 <summary><b>2.3 🧭 Camera-motion compensation (GMC)</b> — slots that follow the ground</summary>
 <br/>
 
-**File:** [`src/motion_compensator.py`](../src/motion_compensator.py), [`src/slot_anchor.py`](../src/slot_anchor.py)
+**File:** [`src/detection/motion_compensator.py`](../src/detection/motion_compensator.py), [`src/slots/slot_anchor.py`](../src/slots/slot_anchor.py)
 
 Slots are drawn on **frame 0**. When a drone drifts or a pole sways, they must move with the ground.
 
@@ -164,10 +171,10 @@ A slot map is a JSON file: polygons (4 corners) + optional `lane_zones`, `no_slo
 
 | How | Tool | Best for |
 |---|---|---|
-| Click 4 corners per bay | [`src/calibrate.py`](../src/calibrate.py), [`calibrate_slots.py`](../calibrate_slots.py) | any fixed camera |
-| From parked cars, top-down | [`tools/auto_slots_from_detections.py`](../tools/auto_slots_from_detections.py) | drones, mostly-full lots |
-| From parked cars + painted lines, oblique | [`tools/auto_slots_oblique.py`](../tools/auto_slots_oblique.py) + [`tools/painted_bays.py`](../tools/painted_bays.py) | pole cameras, angled drones |
-| Fix a map by hand on any frame | [`tools/edit_slots.py`](../tools/edit_slots.py) | moving cameras |
+| Click 4 corners per bay | [`src/slots/calibrate.py`](../src/slots/calibrate.py), [`calibrate_slots.py`](../archive/legacy_scripts/calibrate_slots.py) | any fixed camera |
+| From parked cars, top-down | [`tools/mapping/auto_slots_from_detections.py`](../tools/mapping/auto_slots_from_detections.py) | drones, mostly-full lots |
+| From parked cars + painted lines, oblique | [`tools/mapping/auto_slots_oblique.py`](../tools/mapping/auto_slots_oblique.py) + [`tools/mapping/painted_bays.py`](../tools/mapping/painted_bays.py) | pole cameras, angled drones |
+| Fix a map by hand on any frame | [`tools/mapping/edit_slots.py`](../tools/mapping/edit_slots.py) | moving cameras |
 
 **Top-down builder:**
 
@@ -195,7 +202,7 @@ Slots much bigger than their neighbours (a roof, a bus) are dropped.
 <summary><b>2.5 🟢🔴 Occupancy</b> — four ways to decide if a bay is full, then hysteresis</summary>
 <br/>
 
-**File:** [`src/spatial_engine.py`](../src/spatial_engine.py) → `update()`
+**File:** [`src/analytics/spatial_engine.py`](../src/analytics/spatial_engine.py) → `update()`
 
 Each frame, every visible slot gets a **vote** between 0 and 1:
 
@@ -277,7 +284,7 @@ flowchart TD
 <summary><b>2.9 📋 Incident log and 🖥️ dashboard</b></summary>
 <br/>
 
-**Files:** [`src/incident_log.py`](../src/incident_log.py), [`app.py`](../app.py)
+**Files:** [`src/analytics/incident_log.py`](../src/analytics/incident_log.py), [`app.py`](../app.py)
 
 The engine produces alert **lists per frame**. The `IncidentLog` turns them into **one row per incident**: type, cars, slots, start, end, duration, status. Alerts that blink off for less than **1 s** are merged. Held alerts (bad parking, blocked lane) start when the car actually stopped, not when the alert fired. See [simulation S11](#s11-incident-log).
 
@@ -328,6 +335,51 @@ sequenceDiagram
 | Masks traced on the GPU, not `masks.xy` | `tracker.mask_polygons` | avoids copying ~66 MB/frame |
 | Vectorised slot and pair pre-filters | `SpatialEngine.update` | a 240-car lot is ~29k pairs/frame otherwise |
 | Plain-Python centroid for small polygons | `visualizer._centroid` | ~23 ms/frame saved on 235 slots |
+
+</details>
+
+<details>
+<summary><b>2.11 📐 Geometric check of alerts + 📏 ground in metres</b> — is the car passing, or heading for contact?</summary>
+<br/>
+
+**Files:** [`src/collision/alert_geometry.py`](../src/collision/alert_geometry.py), [`tools/mapping/calibrate_ground.py`](../tools/mapping/calibrate_ground.py), `SpatialEngine` (metric branch)
+
+Almost every false near miss on our videos is one car driving **past** another. A car driving **into** another moves along the line that joins them. The check fits the two cars' **relative** motion over the alert's last 1.5 s and computes how far apart they would pass if nothing changed (the *miss distance*, in car widths). A panning camera moves both cars the same way, so it cancels out.
+
+```mermaid
+flowchart LR
+    T["track of A and B<br/>-1.0 s … +0.5 s"] --> P["relative position<br/>p(t) = B − A"]
+    P --> V["least-squares slope<br/>= relative velocity v"]
+    V --> S{"|v| < 0.15 widths/s?"}
+    S -- yes --> FA1["📐 still: false alarm"]
+    S -- no --> M["miss = |p × v| / |v|"]
+    M --> Q{"miss > 0.8 widths?"}
+    Q -- yes --> FA2["📐 Passage probable"]
+    Q -- no --> K["⚠️ Trajectoire de contact"]
+```
+
+**Ground in metres (commercial lot).** On an oblique camera, a car passing *behind* a parked one touches it on screen while being metres away. `tools/mapping/calibrate_ground.py` fits a homography from the lot's painted bays (UK bays, 2.4 × 4.8 m) and stores it in the slot config. With it, the engine measures near-miss gaps and closing speeds in metres, and the check uses ground positions with a 1.8 m car width. The same 60 px on screen is 1.3 m near the camera and 4.9 m at the back of the lot ([S14](#s14-ground-homography-pixels-to-metres)).
+
+It replaced the LLM image check as the default "Vérification" ([S13](#s13-geometric-check-of-an-alert)). It rules out 26 of 37 false alarms and keeps both real alerts.
+
+</details>
+
+<details>
+<summary><b>2.12 🗂️ Event log, 🤖 assistant and ⚖️ AI dispatcher</b> — the LLM decides what to do about each incident</summary>
+<br/>
+
+**Files:** [`src/events/event_log.py`](../src/events/event_log.py), [`src/events/event_recorder.py`](../src/events/event_recorder.py), [`src/llm/llm_decision.py`](../src/llm/llm_decision.py), [`src/llm/llm_reviewer.py`](../src/llm/llm_reviewer.py), [`prompts/parking_policy.md`](../prompts/parking_policy.md)
+
+Every analysis writes its events (entries, parked / left, incidents) to SQLite, `data/events.db`. Each alert also gets 5 keyframes. When an incident ends, the local LLM (Ollama `qwen3.5:4b`) acts as the lot's **dispatcher**. It reads the rulebook, written in plain French, and **decides** the priority (🔴 P1 … ⚪ P4) and the action (intervention, agent, warning, watch, close). It also cites the rule it applied and writes a one-line justification. The app checks the decision against the cited rule, and never lets a collision be closed. The operator can override any decision and edit the rulebook without code.
+
+| Where | What you see |
+|---|---|
+| Live incident board | **Vérification** (geometric check) and **Décision** columns |
+| 🤖 Assistant IA → ⚖️ Décisions | the queue sorted by priority, each decision's rule, justification and facts, **(Re)décider**, **👤 Modifier la décision** |
+| 🤖 Assistant IA → 📜 Règlement | the rulebook and the « consigne du jour », editable |
+| 🤖 Assistant IA → Incidents / Questions | keyframes, French report (G2), questions on the history (G3) |
+
+Measured: the final decision is right on 98 % of 56 real incidents ([§5](#5-the-llm-layer-built-and-measured), [S15](#s15-the-ai-dispatcher-deciding-one-incident)).
 
 </details>
 
@@ -464,9 +516,9 @@ journey
 | Training | `finetune_model.py`: YOLOv8n, 50 epochs, imgsz 640, batch 8 (4 on CPU), lr0 0.01, mosaic, patience 20; `train_parking.py`: frozen backbone (`freeze=10`), cosine LR |
 
 **What went wrong:**
-1. **Config bug.** `finetune_model.py` rewrote `dataset.yaml` with `nc: 1`; YOLO's `.cache` files kept the wrong class count ([`IMMEDIATE_FIX.md`](../IMMEDIATE_FIX.md)).
-2. **No GPU.** `torch.cuda.is_available()` was False → CPU training, hours per run ([`TROUBLESHOOTING.md`](../TROUBLESHOOTING.md)).
-3. **The model collapsed.** On a drone frame it returned **242 overlapping `occupied_slot` boxes and 0 `car` boxes**, with confidence 1.00 on trees and grass. `evaluate_model.py` on 8 validation images: **128 ground-truth cars, 1 detection, 0 true positives → 0 % recall** ([`evaluation_results.json`](../evaluation_results.json)).
+1. **Config bug.** `finetune_model.py` rewrote `dataset.yaml` with `nc: 1`; YOLO's `.cache` files kept the wrong class count ([`IMMEDIATE_FIX.md`](archive/IMMEDIATE_FIX.md)).
+2. **No GPU.** `torch.cuda.is_available()` was False → CPU training, hours per run ([`TROUBLESHOOTING.md`](archive/TROUBLESHOOTING.md)).
+3. **The model collapsed.** On a drone frame it returned **242 overlapping `occupied_slot` boxes and 0 `car` boxes**, with confidence 1.00 on trees and grass. `evaluate_model.py` on 8 validation images: **128 ground-truth cars, 1 detection, 0 true positives → 0 % recall** ([`evaluation_results.json`](../archive/legacy_scripts/evaluation_results.json)).
 4. **The 99.5 % we first saw was a mirage**: validation frames came from the same clip as training frames (near-duplicates).
 
 **What we learned (and applied everywhere after):**
@@ -598,10 +650,10 @@ sequenceDiagram
 
 **How we built it, no training:**
 1. `ollama pull qwen3.5:4b`, `pip install ollama pydantic`.
-2. `src/event_log.py`: SQLite (WAL) with `runs` and `events`; every method opens its own connection, so the worker thread can write.
-3. `src/event_recorder.py`: turns the dashboard's per-frame records into events. It keeps ~1.2 s of raw frames and saves 5 crops around the two cars. *Bug found by a test:* the "before" frames were first read at save time, so the strip started at t-0.6 s. They are now snapshotted at alert time.
-4. `src/llm_reviewer.py`: structured output (`format=AlertVerdict.model_json_schema()`, `think=False`, temperature 0), one background thread, `keep_alive=0` at the end of a run. G3 SQL must be a single SELECT on `runs`/`events`, runs on a read-only connection, 2 s timeout.
-5. **Evaluate before trusting** (`tools/record_events.py`, `tools/eval_llm_review.py`): 37 real alerts from our two drone videos, labelled by eye.
+2. `src/events/event_log.py`: SQLite (WAL) with `runs` and `events`; every method opens its own connection, so the worker thread can write.
+3. `src/events/event_recorder.py`: turns the dashboard's per-frame records into events. It keeps ~1.2 s of raw frames and saves 5 crops around the two cars. *Bug found by a test:* the "before" frames were first read at save time, so the strip started at t-0.6 s. They are now snapshotted at alert time.
+4. `src/llm/llm_reviewer.py`: structured output (`format=AlertVerdict.model_json_schema()`, `think=False`, temperature 0), one background thread, `keep_alive=0` at the end of a run. G3 SQL must be a single SELECT on `runs`/`events`, runs on a read-only connection, 2 s timeout.
+5. **Evaluate before trusting** (`tools/evaluation/record_events.py`, `tools/evaluation/eval_llm_review.py`): 37 real alerts from our two drone videos, labelled by eye.
 
 **The G1 result: an honest failure.** 36 of the 37 real alerts are false alarms (a car driving past parked ones), and 1 is a borderline near-miss.
 
@@ -615,11 +667,11 @@ xychart-beta
 
 The chart looks like progress, but it is not. When we send the alert type, the model **agrees** with it (33 false alarms "confirmed" at 95%). When we hide it, the model says "passing alongside, no contact" for **everything**, including two simulated scenes where the boxes overlap, and it then dismisses the one real near-miss. The answer barely depends on the image. Aerial cars are about 20 px in the crop, too small for a 4B model. So G1 is **off by default**, labelled experimental, and can only add a tag. The measurement pipeline stays, so a stronger free vision model can be tested with one command.
 
-**What replaced it: a geometric check, no model.** `src/alert_geometry.py` fits the two cars' *relative* motion around the alert and computes how far apart they would pass ("miss distance", in car widths; a panning camera cancels out). Passing more than 0.8 car widths apart means "📐 Passage probable"; otherwise "⚠️ Trajectoire de contact". With thresholds fixed before looking at the labels, it rules out **22 of 33** false alarms and keeps **both** real alerts, including a public-domain CCTV crash we added (preset `j1`). It fails on the oblique commercial-lot camera, where pixels are not ground distances; that is what the ground-plane homography (add-on A) is for. The LLM now writes the explanation from these numbers instead of judging images.
+**What replaced it: a geometric check, no model.** `src/collision/alert_geometry.py` fits the two cars' *relative* motion around the alert and computes how far apart they would pass ("miss distance", in car widths; a panning camera cancels out). Passing more than 0.8 car widths apart means "📐 Passage probable"; otherwise "⚠️ Trajectoire de contact". With thresholds fixed before looking at the labels, it rules out **22 of 33** false alarms and keeps **both** real alerts, including a public-domain CCTV crash we added (preset `j1`). It fails on the oblique commercial-lot camera, where pixels are not ground distances; that is what the ground-plane homography (add-on A) is for. The LLM now writes the explanation from these numbers instead of judging images.
 
 **G3: what prompt tuning fixed.** A small model writes plausible but wrong SQL. It filtered `events.source = 'video'` (that column holds rule/ml) and answered "0", and it counted distinct car ids for ENTRY rows (which have none). It improved through four rounds, from 1 correct out of 4 to 8 out of 8 (details in the findings report): schema pitfalls first, then four worked examples, then a row budget plus `num_ctx` 8192 to stop a context overflow, then two vocabulary notes. Because the model can still be wrong, the SQL and the rows are always shown.
 
-**G4: the role where the LLM decides.** The model is the lot's **dispatcher**. When an incident ends, `src/llm_decision.py` gives it the facts the application measured (type, duration, geometric check, occupancy, earlier incidents of the same car) and the rulebook `prompts/parking_policy.md`, written in plain French with rules R1–R10. It answers in a fixed JSON format: the comparison of facts and thresholds, the rule, whether the repeat offence counts, the priority, the action and a justification. The application then checks one thing and enforces one invariant. The priority and action must be the ones the cited rule prescribes, read from the rulebook text. A collision is never "classée sans suite". The operator edits the rulebook and a "consigne du jour" in the 📜 Règlement tab, sees the queue sorted by priority in ⚖️ Décisions, and can override any decision.
+**G4: the role where the LLM decides.** The model is the lot's **dispatcher**. When an incident ends, `src/llm/llm_decision.py` gives it the facts the application measured (type, duration, geometric check, occupancy, earlier incidents of the same car) and the rulebook `prompts/parking_policy.md`, written in plain French with rules R1–R10. It answers in a fixed JSON format: the comparison of facts and thresholds, the rule, whether the repeat offence counts, the priority, the action and a justification. The application then checks one thing and enforces one invariant. The priority and action must be the ones the cited rule prescribes, read from the rulebook text. A collision is never "classée sans suite". The operator edits the rulebook and a "consigne du jour" in the 📜 Règlement tab, sees the queue sorted by priority in ⚖️ Décisions, and can override any decision.
 
 ```mermaid
 flowchart LR
@@ -634,7 +686,7 @@ flowchart LR
     G --> Q["⚖️ queue, most urgent first<br/>operator can override"]
 ```
 
-How it got there, all on the same 4B model (`tools/eval_llm_decisions.py`, details in the [findings](../reports/llm_assistant_findings.md)):
+How it got there, all on the same 4B model (`tools/evaluation/eval_llm_decisions.py`, details in the [findings](../reports/llm_assistant_findings.md)):
 
 | Round | What changed | Score on the tuning cases (decision + rule right) |
 |---|---|---|
@@ -652,7 +704,7 @@ Fine-tuning the LLM is **not** planned: we have 37 labelled alerts, and the G1 p
 
 ```mermaid
 timeline
-    title Smart Parking, from scoping to automatic uploads
+    title Smart Parking, from scoping to the AI dispatcher
     Nov 5-6 2026 : Phase 1 scoping talk : simulator with 4 scenarios : first YOLOv8 + ByteTrack commit
                : LightGBM collision model, slot CNN, test suite
                : YOLOv8n drone fine-tune collapses
@@ -662,6 +714,10 @@ timeline
     Dec 4 midday : 4K far-band tiles (81.3 → 87.2 %) : ghost-track fix (ID stability 89 → 99.4 %)
     Dec 4 afternoon : incident board : same-depth rule (7 false near misses → 0) : incidents 26 → 3
     Dec 4 evening : fully automatic uploads : camera-type guess, painted-line bays, asphalt classifier
+    Dec 10-12 : event log + local LLM (Ollama qwen3.5 4B) : reports and questions work : image check of alerts fails
+    Dec 12-13 : geometric check of alerts : real CCTV crash added (j1) : ground homography for the commercial lot
+    Dec 13 : collision model v3 (false alarms 62 → 23 % of clips)
+    Dec 14 : AI dispatcher, the LLM decides priority + action (63 → 98-100 %) : PR #2 merged
 ```
 
 ```mermaid
@@ -682,6 +738,9 @@ gitGraph
     commit id: "auto slots on upload"
     commit id: "camera type, empty bays"
     commit id: "painted bays + asphalt"
+    commit id: "LLM dispatcher, geometry, homography, v3"
+    checkout main
+    merge feat/auto-slots-upload id: "PR #2"
 ```
 
 <details open>
@@ -705,13 +764,22 @@ gitGraph
 | 13 | Slot CNN 99 % → 60–91 % on our videos | domain gap (PKLot ≠ our cameras) | keep rules default; asphalt test for uploads | accuracy kept |
 | 14 | Uploads used a map from another camera | layout picked by hand | auto map per video + camera guess | zero settings |
 | 15 | Replay cache crash on Windows | folder briefly locked during rename | retry the rename | stable |
+| 16 | LLM "confirms" 33 of 36 false alarms | told what was detected, a 4B vision model just agrees | hide the detection | it then dismisses everything, even a real crash |
+| 17 | The image check can't be fixed by prompting | 4B model barely looks at the frames; thinking mode: 2 min/alert, never answers | replace it with a geometric check (no model) | 26 / 37 false alarms ruled out, real alerts kept |
+| 18 | Geometry fails on the oblique camera | pixels are not ground distances | homography from the painted bays | mean error 0.09 m |
+| 19 | First metric rule: 3 false COLLISIONs on far cars | at the back, 1 px ≈ 20 cm, so jitter looks like motion | resolution limit + jitter-scaled thresholds | 0 |
+| 20 | One car, two boxes → false near miss | duplicate detection of the same car | `same_vehicle()` skip | gone |
+| 21 | Collision model flags two parked cars | speed from two frames: 15 cm jitter = 5 m/s; heading differed train vs runtime | 0.5 s least-squares velocity, one heading rule, parked pairs simulated | parked false alarms 110/110 → 8/108 |
+| 22 | LLM dispatcher right only 63 % | it named the rule before reasoning; "raise one level" arithmetic | reason first, outcomes written per rule, consigne in its own call | 97–100 % |
+| 23 | Real drone near misses escalated as repeat offences | the same car is in many near misses | explicit count-vs-threshold step + app checks outcome vs rule | 98 % of 56 real incidents |
 
 </details>
 
 **Three habits that made the difference:**
 1. **Measure first.** Until we hand-labelled frames (Dec 4), we were guessing. The labels showed that far cars, not the model, were the problem.
 2. **Diagnose before fixing.** "Parked cars change ID" looked like a tracker problem; it was a bay-ownership bug.
-3. **Each rule has a test that fails when you break the rule.** 93 test functions run in CI on every push.
+3. **Each rule has a test that fails when you break the rule.** 146 test functions run in CI on every push.
+4. **Score on cases you did not tune on.** The dispatcher's prompts were tuned on 38 cases; the score we quote comes from cases written afterwards and from real incidents.
 
 ---
 
@@ -795,15 +863,51 @@ xychart-beta
     bar [0, 3, 1]
 ```
 
+### Collision model: v1 vs v3 (per clip)
+
+```mermaid
+xychart-beta
+    title "Simulated clips with an alert (held-out, %)"
+    x-axis ["Normal clips (false alarm)", "Parked pairs (false alarm)", "Near miss + collision (caught)"]
+    y-axis "%" 0 --> 100
+    bar [62, 100, 98]
+    bar [23, 7, 89]
+```
+
+First bar of each pair: v1. Second bar: v3. On the real commercial lot, ML-mode alerts fell from 215 to 65 (the rules raise 0).
+
+### Geometric check of alerts
+
+```mermaid
+xychart-beta
+    title "39 alerts from our videos (37 false, 2 real)"
+    x-axis ["False alarms ruled out", "False alarms kept", "Real alerts kept"]
+    y-axis "Alerts" 0 --> 30
+    bar [26, 11, 2]
+```
+
+### The LLM dispatcher: decision right (rule + priority + action)
+
+```mermaid
+xychart-beta
+    title "Dispatcher accuracy (%)"
+    x-axis ["Round 0 (tuning)", "Round 2 (tuning)", "Final unseen cases", "Unseen + new consigne", "56 real incidents"]
+    y-axis "%" 0 --> 100
+    bar [63, 100, 100, 97, 98]
+```
+
 ### The project in numbers
 
 | Metric | Value |
 |---|---|
-| Python code | ~12,100 lines (`src/` 19 modules, `tools/` 16 scripts) |
-| Tests | 93 test functions in 14 files, CI on Python 3.10 and 3.12 |
+| Python code | ~15,300 lines (`src/` 24 modules, `tools/` 19 scripts) |
+| Tests | 146 test functions in 19 files, CI on Python 3.10 and 3.12 |
 | Hand-labelled ground truth | 19 frames → 3,322 slot checks |
 | Slot CNN training set | 120,000 PKLot crops |
-| Collision training set | 17,592 simulated conflicts → 1.14 M feature rows |
+| Collision training set (v3) | 18,498 simulated clips → 1.38 M feature rows |
+| Ground homography (commercial lot) | 72 bay corners, mean error 0.09 m |
+| LLM | `qwen3.5:4b` via Ollama, ~3.4–3.9 GB of GPU memory, free, local |
+| Dispatcher evaluation | 38 tuning + 34 + 34 unseen cases + 56 real incidents, ~2.5 s per decision |
 | GMC ground error | ~1–4 px (was up to 41 px) |
 | Slots on the drone lot | 235 (auto) |
 | Slots on the commercial lot | 135 (73 auto + 62 by hand) |
@@ -817,7 +921,7 @@ Every output below was produced by running the project's own code. Run the *Try 
 
 ### S1. Camera-type guess
 
-`src/camera_view.py → decide(sky, ratio, n_cars)`: sky at the top ≥ 20 % → angled; otherwise near cars ≥ 1.4× taller than far cars → angled; otherwise top-down.
+`src/detection/camera_view.py → decide(sky, ratio, n_cars)`: sky at the top ≥ 20 % → angled; otherwise near cars ≥ 1.4× taller than far cars → angled; otherwise top-down.
 
 | Input (sky share, perspective ratio, cars) | Output |
 |---|---|
@@ -829,7 +933,7 @@ Every output below was produced by running the project's own code. Run the *Try 
 <details><summary>Try it</summary>
 
 ```python
-from src.camera_view import decide
+from src.detection.camera_view import decide
 print(decide(0.83, 1.58, 69))   # ('oblique', 'sky at the top of the image (83%)')
 ```
 </details>
@@ -851,7 +955,7 @@ Then `transform_polygons()` moves slot `A1` from `(100,100)` to `(87,105)`: the 
 
 ```python
 import numpy as np, cv2
-from src.motion_compensator import CameraMotionCompensator
+from src.detection.motion_compensator import CameraMotionCompensator
 img = cv2.cvtColor(cv2.GaussianBlur((np.random.default_rng(0).random((900,1500))*255).astype(np.uint8),(5,5),0), cv2.COLOR_GRAY2BGR)
 g = CameraMotionCompensator()
 for dx, dy in [(0,0),(4,-2),(8,-4),(12,-6)]:
@@ -872,7 +976,7 @@ for dx, dy in [(0,0),(4,-2),(8,-4),(12,-6)]:
 <details><summary>Try it</summary>
 
 ```python
-from src.tracker import VehicleTracker as V
+from src.detection.tracker import VehicleTracker as V
 print(V.containment((110,105,150,135),(100,100,200,150)), V.containment((180,100,260,150),(100,100,200,150)))
 ```
 </details>
@@ -923,7 +1027,7 @@ Both bays count as full from frame 0; the alert fires exactly at the 0.5 s hold.
 <details><summary>Try it</summary>
 
 ```python
-from src.spatial_engine import SpatialEngine
+from src.analytics.spatial_engine import SpatialEngine
 e = SpatialEngine(config_path="configs/parking_slots.json", fps=30)
 cars = [{"id": 7, "bbox": (207, 450, 333, 610), "conf": .9, "cls_name": "car"},
         {"id": 3, "bbox": (130, 110, 250, 270), "conf": .9, "cls_name": "car"}]
@@ -1046,6 +1150,97 @@ The blink at 11.0 s did **not** open a second incident (gap < 1 s), and incident
 → TP 4, TN 2, FP 1, FN 1 → **accuracy 0.75, precision 0.80, recall 0.80, F1 0.80**.
 
 `count_errors([10,12], [9,12])` → MAE 0.5, max 1, bias −0.5 (under-counting).
+
+### S13. Geometric check of an alert
+
+`alert_geometry.assess(track, "oblique")`. Car A is parked; boxes are 60 px wide, sampled every 0.125 s from −1.0 s to +0.5 s around the alert:
+
+| Scene | Verdict | Miss distance | Relative speed | Reason (stored, French) |
+|---|---|---|---|---|
+| B drives past A, 90 px (1.5 widths) to the side | `false_alarm` | 1.50 widths | 2.00 widths/s | trajectoire de passage : écart prévu 1.5 largeur(s) |
+| B drives straight at A | **`keep`** | 0.00 | 1.67 | trajectoire vers l'autre véhicule : écart prévu 0.0 |
+| Both parked, 3 px jitter | `false_alarm` | — | 0.03 | les deux véhicules ne bougent pas l'un par rapport à l'autre |
+| Camera pans 80 px/s, both parked | `false_alarm` | — | **0.00** | (the pan cancels out) |
+| B passes **5 px** from A on screen, pixels only | **`keep`** ❌ | 0.08 | — | looks like contact |
+| Same pass, with ground positions (2.7 m apart) | `false_alarm` ✅ | 1.50 | — | trajectoire de passage |
+
+> 🔎 **What this simulation reveals.** Relative motion separates "passing" from "heading for contact" with no model, and a panning drone does not fool it. The last two rows show its limit on an oblique camera: in pixels, a car passing behind a parked one looks like contact. Ground positions from the homography fix it.
+
+<details><summary>Try it</summary>
+
+```python
+import numpy as np
+from src.collision.alert_geometry import assess
+box = lambda x, y, w=60, h=30: [x - w/2, y - h, x + w/2, y]
+ts = np.arange(-1.0, 0.51, 0.125)
+A = [[t, *box(300, 200)] for t in ts]
+print(assess({"A": A, "B": [[t, *box(300 + 120*t, 290)] for t in ts]}))   # passing
+print(assess({"A": A, "B": [[t, *box(370 - 100*t, 200)] for t in ts]}))   # heading for A
+```
+</details>
+
+### S14. Ground homography: pixels to metres
+
+`python tools/mapping/calibrate_ground.py --config configs/commercial_parking_zones.json` fits the image → metres homography on the corners of bays A1–A9 / B1–B9:
+
+```
+72 corners: mean error 0.09 m, max 0.92 m
+fit on row A, predict row B: mean 0.11 m, max 0.39 m
+fit on row B, predict row A: mean 0.14 m, max 1.22 m
+```
+
+The same 60 px gap on screen, mapped to the ground with the stored matrix:
+
+| Where in the frame | 60 px is |
+|---|---|
+| Near the camera (y = 650) | **1.27 m** |
+| Middle of the lot (y = 420) | 2.21 m |
+| Back of the lot (y = 250) | **4.86 m** |
+
+> 🔎 **What this simulation reveals.** One pixel threshold cannot fit the whole frame: 60 px is a near miss in front and two car lengths at the back. That is why the old pixel rule needed a "same depth" gate, and why at the back the engine only trusts metres when 1 px is 20 cm or less.
+
+<details><summary>Try it</summary>
+
+```python
+import json, numpy as np, cv2
+H = np.array(json.load(open("configs/commercial_parking_zones.json"))["ground_homography"]["image_to_metres"])
+m = lambda p: cv2.perspectiveTransform(np.array([[p]], np.float32), H)[0, 0]
+print(np.linalg.norm(m((600, 650)) - m((660, 650))), np.linalg.norm(m((600, 250)) - m((660, 250))))
+```
+</details>
+
+### S15. The AI dispatcher deciding one incident
+
+A blocked lane (`OBSTRUCTION`) of **75 s**, sent to `llm_decision.ask_model(facts, policy, consigne)` with the shipped rulebook. These are real answers from `qwen3.5:4b` at temperature 0:
+
+| Situation | `comparaison` (written first) | `test_recidive` | Decision | Time |
+|---|---|---|---|---|
+| First incident of this car | durée 75 s : 30 ≤ 75 < 120 | autres incidents : 0 ; 0 < 2 | **R7 · 🟡 P3 · avertissement** | 2–3 s (15.6 s cold start) |
+| Same car, 3 earlier incidents | durée 75 s : 30 ≤ 75 < 120 | autres incidents : 3 ; 3 ≥ 2 | **R7 · 🟠 P2 · avertissement** (repeat offence) | 2.8 s |
+| Consigne « livraisons : voie bloquée < 10 min classée sans suite » | 75 secondes … 75 < 600 : condition remplie | sans objet | **CONSIGNE · ⚪ P4 · classer sans suite** | 1.8 s |
+
+Justification stored for the first case: *« L'obstruction dure 75 secondes, ce qui correspond à la règle R7 (entre 30 et 120 secondes). Le véhicule n'est pas en récidive car il n'y a aucun autre incident antérieur. »*
+
+Then the application's checks (`apply_guardrail`), which run on every decision. The outcome each rule prescribes is read from the rulebook text: `rule_outcomes(policy)["R7"]` → `{'base': ('P3', 'avertissement'), 'recidive': ('P2', 'avertissement')}`.
+
+| Model wrote | After the checks | Note stored |
+|---|---|---|
+| R4 · recidive · P2 · avertissement | R4 · ⚪ P4 · classer sans suite | décision ramenée à celle de la règle R4 (le modèle avait écrit P2 · avertissement) |
+| COLLISION, CONSIGNE · P4 · classer sans suite | P4 · **surveiller** | une collision n'est jamais classée sans suite |
+
+> 🔎 **What this simulation reveals.** The model's job is the judgement: which rule, whether the repeat offence counts, whether today's instruction applies. It shows its working before it commits. The first row of the second table is the most common real error: on drone footage the same car appears in many near misses, and the model escalated them although near-miss rules have no repeat-offence line. The check corrects that from the rulebook text, so a wrong copy cannot reach the operator.
+
+<details><summary>Try it (needs Ollama running)</summary>
+
+```python
+from src.llm.llm_decision import ask_model, apply_guardrail, DEFAULT_POLICY
+policy = DEFAULT_POLICY.read_text(encoding="utf-8")
+facts = {"incident": "OBSTRUCTION", "duree_s": 75.0, "vehicules": [58], "places": [],
+         "autres_incidents_du_vehicule": 3, "occupation_pct": 64}
+d = ask_model(facts, policy).model_dump()
+print(d, apply_guardrail("OBSTRUCTION", d, policy))
+```
+</details>
 
 ### End to end: one frame through `FramePipeline.process()`
 
@@ -1272,6 +1467,86 @@ Grouped by file. ▶ marks functions with a simulation above.
 
 </details>
 
+<details>
+<summary><b><code>alert_geometry.py</code></b> — geometric check of collision / near-miss alerts (no model)</summary>
+
+| Function | What it does |
+|---|---|
+| `_points(boxes, view)` | Ground point of each box: bottom-centre (oblique) or centre (top-down) |
+| `features(track, view)` | Relative-motion features from the two cars' boxes; uses metres when the track has ground positions |
+| `_features_ground(track)` | Same from `GA` / `GB` positions in metres, unit = 1.8 m car width |
+| `_relative_motion(t, p, ...)` | Least-squares relative velocity, distance now, miss distance, time of closest approach |
+| ▶ `assess(track, view)` | `false_alarm` (still, or passing > 0.8 widths apart) / `keep` / `unknown`, with a French reason ([S13](#s13-geometric-check-of-an-alert)) |
+
+</details>
+
+<details>
+<summary><b><code>event_log.py</code></b> — SQLite history of every analysis (runs + events)</summary>
+
+| Function | What it does |
+|---|---|
+| `EventLog.__init__(db_path, keyframe_dir)` | Opens / creates `data/events.db` (WAL); adds the decision columns to older databases |
+| `connect_readonly()` | Read-only connection, used for the LLM's SQL |
+| `start_run(source, kind, ...)` / `end_run(run_id, n_frames, complete)` | One row per analysis; a re-analysed video replaces its old run |
+| `run_for_key(run_key)` / `runs(limit)` | Finished run of a replay key; latest runs with their incident counts |
+| `log_event(run_id, type, t_start, ...)` | Adds one event (ENTRY, PARKED, LEFT, DWELL_EXCEEDED, STRADDLE, OBSTRUCTION, NEAR_MISS, COLLISION) |
+| `update_event(event_id, **fields)` | Sets allowed columns only (end time, keyframes, `llm_*`, `decision_*`) |
+| `set_verdict(...)` | Stores the G1 image-check verdict |
+| `event(id)` / `events(run_id, types)` / `verdicts(ids)` | Reads events; `verdicts` is the cheap read the live board uses |
+| `keyframe_paths(id)` / `strip_path(id)` / `save_keyframes(id, jpegs, strip)` | The 5 JPEG keyframes and the strip of an alert |
+
+</details>
+
+<details>
+<summary><b><code>event_recorder.py</code></b> — turns the dashboard's frames into logged events</summary>
+
+| Function | What it does |
+|---|---|
+| `badge(row, llm_on)` | "Vérification" text: geometric check, plus the AI verdict if any |
+| `crop_box(boxes, w, h, ...)` / `render_keyframes(frames, cars, t_alert)` | Crop around the two cars; 5 labelled keyframes + one strip |
+| `EventRecorder.__init__(log, run_id, incidents, slots, review, view, decide)` | `review` = queue G1, `decide` = queue the dispatcher |
+| `update(t, rec, frame, tracks)` | Logs slot changes and incidents, keeps ~1.2 s of frames, saves keyframes and the cars' track 0.5 s after an alert, asks for a decision when an incident ends. Never raises |
+| `finish(complete)` | Saves pending keyframes, closes incidents, decides those still open |
+| `badge(inc)` / `decision_badge(inc)` / `refresh_verdicts()` | Board columns, refreshed about once a second |
+| `RunViewer` (`badge`, `decision_badge`, `refresh_verdicts`) | Same columns when a cached video is replayed |
+
+</details>
+
+<details>
+<summary><b><code>llm_reviewer.py</code></b> — local LLM: image check (G1), reports (G2), questions (G3), background worker</summary>
+
+| Function | What it does |
+|---|---|
+| `client()` / `status()` / `is_available()` | Ollama client; "is the model there?" cached for 60 s |
+| `alert_payload(ev)` | The facts sent about one alert (type, cars, measurements, geometric check) |
+| `review_event(log, id)` | G1: keyframe strip + facts → verdict (experimental, off by default) |
+| `write_report(log, id)` | G2: French incident report in Markdown |
+| `validate_sql(sql)` / `run_readonly(log, sql)` | One SELECT on `runs` / `events` only, read-only connection, 2 s timeout |
+| `ask_history(log, question)` | G3: question → SQL (checked) → rows → French answer, one retry after a refused query |
+| `ReviewWorker` (`submit`, `submit_decision`, `unload`) / `get_worker(log)` | One background thread for every LLM job (the GPU is shared with YOLO); frees the GPU after a run |
+
+</details>
+
+<details>
+<summary><b><code>llm_decision.py</code></b> — G4, the AI dispatcher (the LLM decides)</summary>
+
+| Function | What it does |
+|---|---|
+| `load_policy` / `save_policy` / `reset_policy` | The rulebook: the operator's copy in `data/`, else `prompts/parking_policy.md` |
+| `load_consigne` / `save_consigne` | Today's instruction (passes before the rulebook) |
+| `rule_ids(policy, consigne)` | Rules the text defines (`**R1 ·` …) + AUTRE (+ CONSIGNE) |
+| ▶ `rule_outcomes(policy)` | Priority / action each rule prescribes, and its repeat-offence line, read from the text |
+| `decision_schema(policy, consigne)` | JSON format forced on the model: reasoning fields first, then the rule (only rules that exist) |
+| `decision_facts(log, ev)` | Facts measured by the app: type, duration, geometric check, occupancy, earlier incidents of the car |
+| `check_consigne(facts, consigne)` | Separate call: does today's instruction cover this incident? |
+| ▶ `ask_model(facts, policy, consigne)` | The model's decision ([S15](#s15-the-ai-dispatcher-deciding-one-incident)) |
+| ▶ `apply_guardrail(incident, decision, policy)` | Outcome must match the cited rule; a collision is never closed |
+| `decide_event(log, id)` | Facts → model → checks → stored in `decision_*`; failures stored, never raised |
+| `override(log, id, priority, action, reason)` | Operator's decision (`decision_by = 'operateur'`) |
+| `decision_badge(row)` | "🟠 P2 · envoyer un agent" (+ 👤 when overridden) |
+
+</details>
+
 ### Entry points
 
 <details>
@@ -1300,6 +1575,12 @@ Grouped by file. ▶ marks functions with a simulation above.
 | `upload_settings(view, cfg)` | Tracker/engine settings for an upload, like a preset |
 | `detect_view(path)` | Cached camera-type guess + toast |
 | `run_dashboard()` | Top-level dispatcher: upload set-up, then scenario / live / video |
+| `attach_recorder(ui, engine, source, kind, ...)` | Starts a logged run; wires G1 review and the dispatcher's decisions to the background worker |
+| `render_assistant()` | 🤖 Assistant IA: tabs ⚖️ Décisions, Incidents, 📜 Règlement, Questions |
+| `render_decisions(run, events, ready)` | Decision queue by priority, one decision's details, (Re)décider, operator override |
+| `render_policy_editor()` | Edit / save / reset the rulebook and the consigne du jour |
+| `render_alert_detail(alerts, ready)` | Keyframe strip, geometric check, 🔍 Vérifier, 📝 Rédiger le rapport |
+| `render_history_qa(ready)` | Question box; shows the SQL and rows under the answer |
 
 </details>
 
@@ -1318,6 +1599,23 @@ Grouped by file. ▶ marks functions with a simulation above.
 </details>
 
 ### Tools `tools/`
+
+<details>
+<summary><b>Event log and LLM tools</b> — <code>record_events.py</code> · <code>eval_llm_review.py</code> · <code>eval_llm_decisions.py</code> · <code>calibrate_ground.py</code></summary>
+
+| Function | What it does |
+|---|---|
+| **record_events** `main()` | Runs the dashboard pipeline on a preset or video without the UI and records its events (`--db`, `--collision-model`, `--review`) |
+| **eval_llm_review** `load_labels` / `summarize` / `to_markdown` / `main` | Scores the G1 image check against hand labels → `reports/llm_review_eval.md` |
+| **eval_llm_decisions** `reference(facts, ...)` | The rulebook transcribed in Python, **for grading only** (the app never uses it) |
+| `cases(fresh)` / `final_cases()` / `real_cases(db)` | Tuning cases, unseen cases, final cases, and the facts of every incident in an event log |
+| `variant_policy(text)` | Same rulebook with other thresholds (checks that the model reads the text) |
+| `run(...)` / `summary(...)` / `main()` | Model alone vs after the checks, per set → `reports/llm_decision_eval.md` |
+| **calibrate_ground** `bay_points(slots, ...)` | Image corners of bays A*/B* and their positions in metres (2.4 × 4.8 m bays) |
+| `fit(img, gnd)` / `errors(H, img, gnd)` | Homography and its corner errors ([S14](#s14-ground-homography-pixels-to-metres)) |
+| `main()` | Fit, cross-check row A ↔ row B, `--write` into the config, `--preview` grid overlay |
+
+</details>
 
 <details>
 <summary><b>Slot-map builders</b> — <code>auto_slots_from_detections.py</code> · <code>auto_slots_oblique.py</code> · <code>painted_bays.py</code> · <code>edit_slots.py</code></summary>
@@ -1398,7 +1696,7 @@ Grouped by file. ▶ marks functions with a simulation above.
 </details>
 
 <details>
-<summary><b>Legacy Phase 1 scripts at the repo root</b> (kept for the record; superseded by <code>src/</code> + <code>tools/</code>)</summary>
+<summary><b>Legacy Phase 1 scripts in <code>archive/legacy_scripts/</code></b> (kept for the record; superseded by <code>src/</code> + <code>tools/</code>)</summary>
 
 | File | Functions | Purpose |
 |---|---|---|
@@ -1453,8 +1751,10 @@ quadrantChart
 - [x] **Fix the collision model's training data** (done in v3, [S10](#s10-collision-model-features-and-lightgbm)): frames after the event are NORMAL, parked neighbours and drive-pasts are simulated, positions carry 15 cm jitter, velocity is smoothed, and ML mode skips pairs that are both parked in slots. False alarms per normal clip fell from 62 % to 23 %.
 - [ ] **Collision model, next**: real (not simulated) trajectories from the calibrated commercial lot to measure it, and a per-pair "both still for > 2 s" feature for the remaining parked-pair alerts.
   5. Report **precision** next to recall; tune thresholds 0.6 / 0.5 on the validation split.
-- [ ] **Ground-plane homography** (add-on A): click 4 bay corners with known sizes (2.5 × 5 m) → pixels become metres. Then all thresholds (75 px, 120 px, 15 px/s) become real distances and speeds, valid near and far, and the ML model gets correct inputs instead of one global px/m.
-- [x] **Event log in SQLite** (add-on D): `src/event_log.py`, written by every run (done December 2026).
+- [x] **Ground-plane homography** (add-on A), done for the commercial lot: `tools/mapping/calibrate_ground.py` fits it from the painted bays (mean error 0.09 m); near-miss gaps, speeds and the collision model use metres there ([S14](#s14-ground-homography-pixels-to-metres)). Next: the same for every fixed camera (any lot with painted bays of known size).
+- [x] **LLM dispatcher** (G4): the LLM decides priority + action for every incident from an editable rulebook; 98 % on 56 real incidents ([§5](#5-the-llm-layer-built-and-measured)).
+- [ ] **Dispatcher, next**: let operators' overrides become the test set (every override is a labelled case); add rules for overstays (`DWELL_EXCEEDED`) and night hours; send P1 decisions as notifications (webhook / SMS).
+- [x] **Event log in SQLite** (add-on D): `src/events/event_log.py`, written by every run (done December 2026).
 
 </details>
 
@@ -1462,8 +1762,8 @@ quadrantChart
 <summary><b>🥈 Next</b></summary>
 <br/>
 
-- [ ] **Tracking ground truth in CVAT** → real MOTA / IDF1. Use `tools/eval_tracking.py --export-only` to pre-fill CVAT with our tracks; only corrections are needed.
-- [ ] **LLM alert review** (§5): built and evaluated, not reliable with `qwen3.5:4b`. Next: real positive examples, then a stronger free vision model and per-car crops ([findings](../reports/llm_assistant_findings.md)).
+- [ ] **Tracking ground truth in CVAT** → real MOTA / IDF1. Use `tools/evaluation/eval_tracking.py --export-only` to pre-fill CVAT with our tracks; only corrections are needed.
+- [ ] **LLM alert review from images** (§5): built and evaluated, not reliable with `qwen3.5:4b`, even with motion arrows or thinking mode; replaced by the geometric check. Next: real positive examples, then a stronger free vision model and per-car crops ([findings](../reports/llm_assistant_findings.md)).
 - [ ] **Back row of the commercial lot** (most remaining errors: cars hidden behind each other). Options: keep a slot occupied while its car is occluded (longer release window when an occluder overlaps it), or the asphalt test on the visible part of the bay.
 - [ ] **Night, rain and shadow test clips**; measure before tuning.
 

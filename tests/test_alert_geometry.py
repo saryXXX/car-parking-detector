@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from src.alert_geometry import assess, features
+from src.collision.alert_geometry import assess, features
 
 T = np.round(np.arange(-1.0, 0.501, 0.08), 3)
 W = 60.0  # car width in px

@@ -1,8 +1,8 @@
-"""Automatic camera-view guess for uploaded videos (src/camera_view.py)."""
+"""Automatic camera-view guess for uploaded videos (src/detection/camera_view.py)."""
 
 import numpy as np
 
-from src.camera_view import decide, perspective_ratio, sky_fraction
+from src.detection.camera_view import decide, perspective_ratio, sky_fraction
 
 
 def test_smooth_sky_counts_but_bright_textured_ground_does_not():

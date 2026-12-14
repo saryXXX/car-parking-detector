@@ -1,9 +1,9 @@
-"""Empty-bay inference between parked cars (tools/auto_slots_oblique.fill_row_gaps)."""
+"""Empty-bay inference between parked cars (tools/mapping/auto_slots_oblique.fill_row_gaps)."""
 
 import numpy as np
 import pytest
 
-from tools.auto_slots_oblique import fill_row_gaps
+from tools.mapping.auto_slots_oblique import fill_row_gaps
 
 
 def bay(cx, cy, w=20, h=30):
@@ -53,7 +53,7 @@ def test_slanted_perspective_row_and_skip_callback():
 
 def test_painted_ladder_gives_one_bay_per_pair_of_lines():
     import cv2
-    from tools.painted_bays import painted_bays
+    from tools.mapping.painted_bays import painted_bays
     img = np.full((720, 1280, 3), 70, np.uint8)            # asphalt
     xs = [200 + 40 * i for i in range(10) if i != 6]       # line 6 hidden under a car
     for x in xs:
@@ -66,7 +66,7 @@ def test_painted_ladder_gives_one_bay_per_pair_of_lines():
 
 
 def test_ground_mask_needs_enough_vehicles():
-    from src.motion_compensator import CameraMotionCompensator
+    from src.detection.motion_compensator import CameraMotionCompensator
     g = CameraMotionCompensator()
     boxes = [(100 + 60 * i, 400, 140 + 60 * i, 430) for i in range(10)]
     m = g._ground_mask((360, 640), boxes, 0.5)
@@ -78,7 +78,7 @@ def test_skewed_rows_seen_at_an_angle_are_found_and_kept_apart():
     """Rows running diagonally to their lines (an angled view); two facing rows must give two
     rows of convex bays, not crossed quads linking one row to the other."""
     import cv2
-    from tools.painted_bays import painted_rows
+    from tools.mapping.painted_bays import painted_rows
     img = np.full((720, 1280, 3), 70, np.uint8)
     for row in range(2):
         for i in range(8):
@@ -90,7 +90,7 @@ def test_skewed_rows_seen_at_an_angle_are_found_and_kept_apart():
 
 
 def test_painted_rows_need_cars_nearby():
-    from tools.painted_bays import rows_near_cars
+    from tools.mapping.painted_bays import rows_near_cars
     row = [np.array([[0, 0], [10, 0], [10, 20], [0, 20]], np.float32) + [10 * i, 0] for i in range(5)]
     roof = [b + [0, 500] for b in row]
     pts = np.array([[5, 25], [25, 25], [45, 25], [5, 505]], np.float32)  # 3 cars near row, 1 on roof
@@ -100,7 +100,7 @@ def test_painted_rows_need_cars_nearby():
 
 
 def test_slot_far_bigger_than_its_neighbours_is_dropped():
-    from tools.auto_slots_oblique import drop_oversized
+    from tools.mapping.auto_slots_oblique import drop_oversized
     sq = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], np.float32)
     cars = [sq + [20 * i, 0] for i in range(10)]
     roof = sq * 5 + [100, 30]

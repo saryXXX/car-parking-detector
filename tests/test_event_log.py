@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from src.event_log import EventLog
+from src.events.event_log import EventLog
 
 
 @pytest.fixture

@@ -4,9 +4,9 @@ import cv2
 import numpy as np
 import pytest
 
-from src.event_log import EventLog
-from src.event_recorder import EventRecorder, RunViewer, badge, crop_box
-from src.incident_log import IncidentLog
+from src.events.event_log import EventLog
+from src.events.event_recorder import EventRecorder, RunViewer, badge, crop_box
+from src.analytics.incident_log import IncidentLog
 
 FPS = 10.0
 
@@ -106,7 +106,7 @@ def test_near_miss_keyframes_are_saved_half_a_second_after_the_alert(setup):
 
 def test_keyframes_reach_one_second_back_at_real_frame_rates(setup):
     log, run, incidents, recorder, _ = setup
-    import src.event_recorder as er
+    import src.events.event_recorder as er
     seen = []
     orig = er.render_keyframes
     er.render_keyframes = lambda frames, cars, t: (seen.extend(round(f[0] - t, 2) for f in frames), orig(frames, cars, t))[1]

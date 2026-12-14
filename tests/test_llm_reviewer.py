@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src import llm_reviewer
-from src.event_log import EventLog
+from src.llm import llm_reviewer
+from src.events.event_log import EventLog
 
 
 class FakeClient:

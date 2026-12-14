@@ -1,4 +1,4 @@
-"""tools/edit_slots.py without a window: coordinate mapping, ids, saving."""
+"""tools/mapping/edit_slots.py without a window: coordinate mapping, ids, saving."""
 
 import json
 
@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from tools.edit_slots import SlotEditor, new_slot, to_frame, to_frame0
+from tools.mapping.edit_slots import SlotEditor, new_slot, to_frame, to_frame0
 
 # Camera panned 100 px left and zoomed 10 % since frame 0.
 H = np.array([[1.1, 0, -100], [0, 1.1, 20], [0, 0, 1]], dtype=np.float64)

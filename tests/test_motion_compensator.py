@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from src.motion_compensator import CameraMotionCompensator
+from src.detection.motion_compensator import CameraMotionCompensator
 
 W, H = 1280, 720
 

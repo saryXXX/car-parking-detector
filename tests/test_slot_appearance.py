@@ -1,10 +1,10 @@
-"""Training-free occupancy from appearance (src/slot_appearance.py) and the engine's
+"""Training-free occupancy from appearance (src/slots/slot_appearance.py) and the engine's
 "either" mode (detected car OR the bay does not look like empty asphalt)."""
 
 import numpy as np
 
-from src.slot_appearance import AsphaltClassifier
-from src.spatial_engine import SpatialEngine
+from src.slots.slot_appearance import AsphaltClassifier
+from src.analytics.spatial_engine import SpatialEngine
 
 
 def bays(n=10, w=40, h=80):

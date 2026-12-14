@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from src.tracker import VehicleTracker
+from src.detection.tracker import VehicleTracker
 
 
 def tracker(band=(0.27, 0.52)):
@@ -81,7 +81,7 @@ def test_far_band_estimate_skips_sources_no_larger_than_the_pipeline():
 
 
 def test_far_band_follows_the_camera():
-    from src.pipeline import FramePipeline
+    from src.analytics.pipeline import FramePipeline
     band = (0.3, 0.6)
     assert FramePipeline.band_in_view(band, np.eye(3), 720, 1280) == pytest.approx(band)
     down = np.array([[1, 0, 0], [0, 1, 72], [0, 0, 1]], np.float64)     # ground moved 10 % down
