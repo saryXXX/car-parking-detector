@@ -56,12 +56,14 @@ GEOMETRY_BADGE = {
 }
 
 
+# Returns the geometric check's verdict for an event row, from the board query or the stored details.
 def _geometry_verdict(row: Dict) -> Optional[str]:
     if row.get("geo_verdict"):
         return row["geo_verdict"]
     return ((row.get("details") or {}).get("geometry") or {}).get("verdict")
 
 
+# Builds the board's verification cell text from the geometric verdict and the LLM verdict.
 def badge(row: Optional[Dict], llm_on: bool = True) -> str:
     """Text of the board's 'Vérification' column: the geometric check, then the LLM's verdict."""
     if row is None:
@@ -73,6 +75,7 @@ def badge(row: Optional[Dict], llm_on: bool = True) -> str:
     return llm
 
 
+# Returns the French label for the LLM's review status: verdict with cause and confidence, waiting, or failed.
 def _llm_badge(row: Dict, llm_on: bool) -> str:
     status = row.get("llm_status")
     if status == "done":
@@ -88,6 +91,7 @@ def _llm_badge(row: Dict, llm_on: bool) -> str:
     return "⏳ Vérification…" if llm_on else "—"
 
 
+# Picks a 4:3 crop window around the cars' boxes, enlarged and kept inside the frame.
 def crop_box(boxes: Sequence[Sequence[float]], w: int, h: int, scale: float = 1.8,
              min_side: int = 240) -> Tuple[int, int, int, int]:
     """Crop (x1, y1, x2, y2) around the union of `boxes`, 4:3, at least `min_side` tall, inside the frame."""
@@ -102,6 +106,7 @@ def crop_box(boxes: Sequence[Sequence[float]], w: int, h: int, scale: float = 1.
     return left, top, left + int(round(cw)), top + int(round(ch))
 
 
+# Crops each keyframe around the two cars, draws their A/B boxes, and returns the JPEGs plus a strip.
 def render_keyframes(frames: List[Tuple[float, np.ndarray, Dict[int, Tuple]]], cars: Sequence[int],
                      t_alert: float) -> Tuple[List[bytes], Optional[bytes]]:
     """JPEG crops (one per frame) and one strip joining them, the two cars boxed and labelled."""
@@ -134,6 +139,7 @@ def render_keyframes(frames: List[Tuple[float, np.ndarray, Dict[int, Tuple]]], c
 
 
 class EventRecorder:
+    # Links the recorder to the event log, run, shared incident board and LLM callbacks; resets buffers.
     def __init__(self, log: EventLog, run_id: str, incidents: IncidentLog,
                  slots: Sequence[Dict] = (), review: Optional[Callable[[int], None]] = None,
                  view: str = "oblique", decide: Optional[Callable[[int], None]] = None):
@@ -164,6 +170,7 @@ class EventRecorder:
         self.errors = 0
 
     # ---------------------------------------------------------------- frames
+    # Logs one frame's events, counting and printing errors instead of letting them stop the video.
     def update(self, t: float, rec: Dict, frame: Optional[np.ndarray] = None,
                tracks: Optional[List[Dict]] = None) -> None:
         """Call AFTER the shared IncidentLog was updated with the same record. Never raises:
@@ -175,6 +182,7 @@ class EventRecorder:
             if self.errors <= 3:
                 print(f"[event log] {type(e).__name__}: {e}")
 
+    # Buffers raw frames and logs entries, slot changes, overstays and incidents; saves due keyframes.
     def _update(self, t, rec, frame, tracks):
         self.n_frames += 1
         self._item = None
@@ -251,6 +259,7 @@ class EventRecorder:
                 self._save_keyframes(eid)
         self._submit_decisions(self._closed)
 
+    # Sends each ended incident with no keyframes still pending to the LLM dispatcher, once.
     def _submit_decisions(self, event_ids) -> None:
         """Ended incidents whose facts are complete (keyframes / geometry saved) -> decide()."""
         if self.decide is None:
@@ -260,6 +269,7 @@ class EventRecorder:
                 self._decided.add(eid)
                 self.decide(eid)
 
+    # Picks the frames nearest the keyframe offsets, saves them and the cars' track, then queues LLM review.
     def _save_keyframes(self, eid: int) -> None:
         t_alert, cars = self.pending.pop(eid)
         after = self.after.pop(eid, [])
@@ -280,6 +290,7 @@ class EventRecorder:
         if self.review is not None and pool:
             self.review(eid)
 
+    # Stores both cars' boxes (and ground positions) around the alert plus the geometric verdict.
     def _save_track(self, eid: int, pool: List, cars: Sequence[int], t_alert: float) -> None:
         """Both cars' boxes around the alert: {"A": [[t_rel, x1, y1, x2, y2], ...], "B": ...},
         plus "GA" / "GB": [[t_rel, x_m, y_m], ...] on the ground when the camera is calibrated."""
@@ -297,6 +308,7 @@ class EventRecorder:
                    "geometry": assess_geometry(track, self.view)}
         self.log.update_event(eid, details_json=json.dumps(details))
 
+    # Wraps up the run: saves pending keyframes, writes end times, sends decisions, marks the run ended.
     def finish(self, complete: bool = True) -> None:
         """End of the run: save the keyframes still waiting, close open incidents."""
         try:
@@ -312,16 +324,19 @@ class EventRecorder:
             print(f"[event log] could not finish run: {e}")
 
     # ----------------------------------------------------------- board side
+    # Returns the verification badge of a collision / near-miss incident on the board ("—" otherwise).
     def badge(self, inc: Dict, llm_on: bool = True) -> str:
         eid = self.event_of.get(inc["n"])
         if eid is None or inc["type"] not in REVIEWED_TYPES:
             return "—"
         return badge(self._verdicts.get(eid), llm_on)
 
+    # Returns the board label of the LLM's decision (priority/action) for an incident.
     def decision_badge(self, inc: Dict) -> str:
         eid = self.event_of.get(inc["n"])
         return decision_badge(self._verdicts.get(eid)) if eid is not None else "—"
 
+    # Re-reads verdicts and decisions from the db at most once per interval; True if anything changed.
     def refresh_verdicts(self, min_interval: float = 1.0) -> bool:
         """Reload the LLM fields of the logged incidents; True if any badge changed."""
         now = time.perf_counter()
@@ -341,12 +356,14 @@ class EventRecorder:
 class RunViewer:
     """Board badges for a replay: the events were logged when the clip was analysed."""
 
+    # Loads a recorded run's incident events and their stored verdicts for replay.
     def __init__(self, log: EventLog, run_id: str):
         self.log, self.run_id = log, run_id
         self.events = log.events(run_id, INCIDENT_LABELS)
         self._verdicts: Dict[int, Dict] = {e["event_id"]: e for e in self.events}
         self._verdicts_at = 0.0
 
+    # Finds the logged event with the same type and cars starting closest (within 0.6 s) to an incident.
     def _match(self, inc: Dict) -> Optional[int]:
         best, best_dt = None, 0.6
         for e in self.events:
@@ -356,22 +373,27 @@ class RunViewer:
                     best, best_dt = e["event_id"], dt
         return best
 
+    # Returns a replayed collision / near-miss incident's verification badge via its matching event.
     def badge(self, inc: Dict, llm_on: bool = True) -> str:
         if inc["type"] not in REVIEWED_TYPES:
             return "—"
         eid = self._match(inc)
         return badge(self._verdicts.get(eid), llm_on) if eid is not None else "—"
 
+    # Returns the LLM decision label of a replayed incident via its matching event.
     def decision_badge(self, inc: Dict) -> str:
         eid = self._match(inc)
         return decision_badge(self._verdicts.get(eid)) if eid is not None else "—"
 
+    # Does nothing: a replay's events were already logged when the clip was analysed.
     def update(self, *args, **kwargs) -> None:
         pass
 
+    # Does nothing: a replayed run is already finished.
     def finish(self, complete: bool = True) -> None:
         pass
 
+    # Merges fresh LLM review/decision fields into the replay's events; True if a badge would change.
     def refresh_verdicts(self, min_interval: float = 1.0) -> bool:
         now = time.perf_counter()
         if now - self._verdicts_at < min_interval:

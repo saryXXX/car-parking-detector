@@ -19,6 +19,7 @@ from src.video.visualizer import ParkingVisualizer
 from src.detection.motion_compensator import CameraMotionCompensator
 
 
+# Simulates scenario 1 in an OpenCV window: car 101 drives in and parks cleanly in slot 01 (dwell-time demo).
 def run_scenario_1_proper_parking(engine: SpatialEngine, visualizer: ParkingVisualizer):
     """Scénario 1 : Conforme - Insertion fluide dans Slot 01 sans toucher Slot 02."""
     print("[INFO] Lancement Scénario 1 : Stationnement Régulier & Dwell Time...")
@@ -72,6 +73,7 @@ def run_scenario_1_proper_parking(engine: SpatialEngine, visualizer: ParkingVisu
     cv2.destroyAllWindows()
 
 
+# Simulates scenario 2 in an OpenCV window: car 104 parks straddling the line between slots 04 and 05.
 def run_scenario_2_line_straddling(engine: SpatialEngine, visualizer: ParkingVisualizer):
     """Scénario 2 : Mauvais stationnement - Véhicule garé à cheval sur la ligne entre Slot 04 et Slot 05."""
     print("[INFO] Lancement Scénario 2 : Stationnement à Cheval sur la Ligne...")
@@ -122,6 +124,7 @@ def run_scenario_2_line_straddling(engine: SpatialEngine, visualizer: ParkingVis
     cv2.destroyAllWindows()
 
 
+# Simulates scenario 3: car 101 reverses toward passing car 105 and brakes just in time (near-miss alert).
 def run_scenario_3_near_miss(engine: SpatialEngine, visualizer: ParkingVisualizer):
     """Scénario 3 : Risque de collision évité de justesse (Near-Miss avec freinage)."""
     print("[INFO] Lancement Scénario 3 : NEAR-MISS (Évitement de justesse)...")
@@ -174,6 +177,7 @@ def run_scenario_3_near_miss(engine: SpatialEngine, visualizer: ParkingVisualize
     cv2.destroyAllWindows()
 
 
+# Simulates scenario 4: car 101 reverses into the lane and hits car 105, with a pulsing impact marker.
 def run_scenario_4_actual_collision(engine: SpatialEngine, visualizer: ParkingVisualizer):
     """Scénario 4 : Collision confirmée avec impact physique direct."""
     print("[INFO] Lancement Scénario 4 : COLLISION CONFIRMÉE...")
@@ -232,6 +236,7 @@ def run_scenario_4_actual_collision(engine: SpatialEngine, visualizer: ParkingVi
     cv2.destroyAllWindows()
 
 
+# Runs the live pipeline on a video or webcam (camera-motion compensation, tracking, analytics) in a window.
 def run_video_pipeline(source: str, engine: SpatialEngine, tracker: VehicleTracker, visualizer: ParkingVisualizer):
     print(f"[INFO] Ouverture du flux vidéo : {source}...")
     src_input = int(source) if source.isdigit() else source
@@ -300,6 +305,7 @@ def run_video_pipeline(source: str, engine: SpatialEngine, tracker: VehicleTrack
     cv2.destroyAllWindows()
 
 
+# Parses CLI args, builds the engine and visualizer, then runs the video pipeline or the chosen scenario.
 def main():
     parser = argparse.ArgumentParser(description="Système Intelligent de Suivi de Parking (Smart Parking Monitoring)")
     parser.add_argument("--source", type=str, default=None, help="Chemin vers la vidéo (.mp4) ou index webcam (0).")

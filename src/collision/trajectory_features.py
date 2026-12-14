@@ -31,15 +31,18 @@ class TrackHistory:
     """Up to the last ~1s of samples for one car, oldest first."""
     samples: List[TrackSample] = field(default_factory=list)
 
+    # Appends a sample and drops those older than window_s seconds.
     def push(self, sample: TrackSample, window_s: float = 1.0):
         self.samples.append(sample)
         cutoff = sample.t - window_s
         self.samples = [s for s in self.samples if s.t >= cutoff]
 
+    # Returns the car's most recent sample.
     @property
     def latest(self) -> TrackSample:
         return self.samples[-1]
 
+    # Adds a tracked position and infers the heading from the direction of travel when moving.
     def push_position(self, t: float, x: float, y: float, window_s: float = 1.0):
         """Push a position whose heading is not observed (a tracked box): the heading is the
         smoothed direction of travel while the car moves faster than HEADING_MIN_SPEED,
@@ -51,6 +54,7 @@ class TrackHistory:
         if np.linalg.norm(v) > HEADING_MIN_SPEED:
             self.samples[-1].heading = float(np.arctan2(v[1], v[0]))
 
+    # Fits a straight line to the positions in a time range and returns its velocity, or None.
     def _fit_velocity(self, t_from: float, t_to: float) -> Optional[np.ndarray]:
         """Least-squares velocity of the samples with t_from <= t <= t_to (None if < 2)."""
         pts = [s for s in self.samples if t_from - 1e-9 <= s.t <= t_to + 1e-9]
@@ -65,6 +69,7 @@ class TrackHistory:
         vy = float(tc @ np.array([s.y for s in pts])) / den
         return np.array([vx, vy])
 
+    # Returns the car's current velocity (m/s) fitted over the last half second, zero if too few samples.
     def velocity(self) -> np.ndarray:
         """Velocity fitted over the last VEL_WINDOW_S (least squares, so position noise of
         a few tens of cm does not read as metres per second the way a two-frame difference does)."""
@@ -73,9 +78,11 @@ class TrackHistory:
         v = self._fit_velocity(self.latest.t - VEL_WINDOW_S, self.latest.t)
         return np.zeros(2) if v is None else v
 
+    # Returns the car's current speed in m/s.
     def speed(self) -> float:
         return float(np.linalg.norm(self.velocity()))
 
+    # Measures how hard the car braked recently by comparing speeds in two halves of the window.
     def max_decel_last(self, window_s: float = 0.5) -> float:
         """Braking (speed drop per second) between the two halves of the trailing window,
         each half's speed fitted by least squares. 0 when the car keeps speed or speeds up."""
@@ -89,6 +96,7 @@ class TrackHistory:
             return 0.0
         return max(0.0, float(np.linalg.norm(early) - np.linalg.norm(late)) / half)
 
+    # Returns True when the car moves against its heading, i.e. it is backing up.
     def is_reversing(self) -> bool:
         """True if velocity points opposite to the car's heading (reversing)."""
         v = self.velocity()
@@ -98,6 +106,7 @@ class TrackHistory:
         return float(np.dot(v, h)) < 0
 
 
+# Returns seconds until two car-sized discs touch at constant velocity, capped at 10 s if never.
 def time_to_collision(p_rel: np.ndarray, v_rel: np.ndarray, r: float = CAR_DISC_RADIUS_M) -> float:
     """TTC for two discs of radius r, relative position p_rel and velocity v_rel.
     Returns TTC_CAP_S if no future collision under constant velocity."""
@@ -113,6 +122,7 @@ def time_to_collision(p_rel: np.ndarray, v_rel: np.ndarray, r: float = CAR_DISC_
     return min(t, TTC_CAP_S) if t > 0 else TTC_CAP_S
 
 
+# Computes the collision model's inputs for two cars: gap, closing speed, TTC, headings, braking, etc.
 def pair_features(hist_a: TrackHistory, hist_b: TrackHistory, fps: float,
                    aisle_polygon=None) -> dict:
     """Compute the F1 feature set for one pair of tracks at the current instant."""
@@ -137,6 +147,7 @@ def pair_features(hist_a: TrackHistory, hist_b: TrackHistory, fps: float,
     speed_a, speed_b = hist_a.speed(), hist_b.speed()
     heading_rel = float(np.arctan2(np.sin(a.heading - b.heading), np.cos(a.heading - b.heading)))
 
+    # Checks whether a point is in the driving aisle (always True when no aisle is given).
     def in_polygon(pt):
         if aisle_polygon is None:
             return True

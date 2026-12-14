@@ -18,6 +18,7 @@ MODELS = {
 DEFAULT = ["geotrax_yolov8s_1920.pt"]
 
 
+# Fetches one model's weights from Hugging Face into out_dir (via a .part file), skipping if already present.
 def download(name: str, out_dir: Path) -> None:
     repo, fname, lic = MODELS[name]
     dst = out_dir / name
@@ -32,6 +33,7 @@ def download(name: str, out_dir: Path) -> None:
     print(f"[ OK ] {dst} ({dst.stat().st_size / 1e6:.1f} MB)")
 
 
+# CLI entry point: downloads the default aerial detector, or every listed model with --all.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true", help="Download every model, not just the default")

@@ -144,6 +144,7 @@ ROWS = [
 ]
 
 
+# Draws the empty 2D lot backdrop for simulations: grey aisle, dashed centre line and the entry tripwire.
 def draw_sim_background(width=1280, height=720):
     bg = np.full((height, width, 3), (35, 35, 35), dtype=np.uint8)
     cv2.rectangle(bg, (0, 300), (width, 420), (50, 50, 50), -1)
@@ -154,6 +155,7 @@ def draw_sim_background(width=1280, height=720):
     return bg
 
 
+# Builds an episode's preview frame: a rendered sim scene, frame 90 of its video, or None.
 def episode_frame(ep_id):
     ep = EP_BY_ID[ep_id]
     if "cars" in ep:
@@ -180,11 +182,13 @@ THUMB_DIR = Path("static/thumbs")
 THUMB_WIDTHS = (480, 1280)
 
 
+# Returns a thumbnail cache tag (source video/renderer mtime) so thumbnails rebuild when the source changes.
 def _thumb_sig(ep_id):
     src = EP_BY_ID[ep_id].get("video") or "src/video/visualizer.py"  # sim thumbnails follow the renderer
     return f"{int(os.path.getmtime(src))}" if os.path.exists(src) else "0"
 
 
+# Writes the episode's thumbnails to static/thumbs once and returns the static URL for `width` (or None).
 @st.cache_data(show_spinner=False)
 def episode_image(ep_id, width):
     """Relative URL of the episode thumbnail at `width`, generated on first use."""
@@ -206,15 +210,18 @@ st.session_state.setdefault("selected", "e5")
 st.session_state.setdefault("playing", False)
 
 
+# Card button callback: selects the episode and stays on (or returns to) the browse screen.
 def select_episode(ep_id):
     st.session_state.selected = ep_id
     st.session_state.playing = False
 
 
+# Play button callback: switches the page to the player for the selected episode.
 def start_playing():
     st.session_state.playing = True
 
 
+# Back button callback: leaves the player and returns to the browse screen.
 def stop_playing():
     st.session_state.playing = False
 
@@ -383,6 +390,7 @@ _warm_specs += [(ep["model"], "detect", 1280) for ep in EPISODES if ep.get("aeri
 model_cache.start_warmup(_warm_specs)
 
 
+# Draws one episode card (thumbnail, badge, title, tags) with a hidden "Open" button that selects it.
 def render_card(ep):
     img = episode_image(ep["id"], 480)
     thumb = f'<img src="{img}" alt="">' if img else f'<div class="pw-thumb-fallback">{ep["icon"]}</div>'
@@ -398,6 +406,7 @@ def render_card(ep):
         st.button(f"Open {ep['title']}", key=f"open_{ep['id']}", on_click=select_episode, args=(ep["id"],))
 
 
+# Upload hero controls: saves the uploaded video to data/temp and stores the camera view and slot layout.
 def render_upload_controls():
     uploaded = st.file_uploader("Upload a video", type=["mp4", "avi", "mov"], key="upload_file")
     if uploaded is not None:
@@ -428,6 +437,7 @@ def render_upload_controls():
     )
 
 
+# Webcam hero controls: stores the camera URL (blank = local webcam 0) and the chosen slot layout.
 def render_webcam_controls():
     st.session_state.webcam_url = st.text_input(
         "Camera source (leave blank for local webcam index 0)",
@@ -443,6 +453,7 @@ def render_webcam_controls():
     )
 
 
+# Draws the browse screen: hero banner for the selected episode, the episode card rows, then the AI assistant.
 def render_browse(ep):
     hero_img = episode_image(ep["id"], 1280)
     backdrop = f'url("{hero_img}")' if hero_img else "radial-gradient(circle at 75% 40%, #5c0a0f 0%, #141414 70%)"
@@ -486,6 +497,7 @@ HISTORY_EXAMPLES = (
 )
 
 
+# AI assistant under the browse rows: pick a logged analysis, then Decisions/Incidents/Rules/Q&A tabs.
 @st.fragment
 def render_assistant():
     """Local LLM over the event log: alert checks (G1), incident reports (G2), questions (G3)
@@ -535,6 +547,7 @@ def render_assistant():
 PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
 
 
+# Decisions tab: priority counts, LLM decide buttons, ranked incident queue and operator override form.
 def render_decisions(run, events, ready: bool):
     """G4: the dispatcher's decisions on this analysis, most urgent first, with the operator's
     override."""
@@ -603,6 +616,7 @@ def render_decisions(run, events, ready: bool):
                 st.rerun(scope="fragment")
 
 
+# Rulebook tab: edit, save or reset the dispatcher's French rulebook and the day's override instruction.
 def render_policy_editor():
     """The rulebook the dispatcher applies, and today's instruction: plain French, no code."""
     st.caption("Le régulateur IA applique ce règlement à chaque incident. Modifiez-le en français : "
@@ -630,6 +644,7 @@ def render_policy_editor():
         st.rerun(scope="fragment")
 
 
+# Shows one collision/near-miss alert: keyframe strip, geometry + LLM verdict, Verify and Report buttons.
 def render_alert_detail(alerts, ready: bool):
     ev = st.selectbox("Alerte", alerts, key="ai_event", format_func=lambda e: (
         f"#{e['event_id']} · {fmt_clock(e['t_start'])} · {INCIDENT_LABELS[e['type']]} · "
@@ -664,6 +679,7 @@ def render_alert_detail(alerts, ready: bool):
                            file_name=f"incident_{ev['event_id']}.md", mime="text/markdown")
 
 
+# History Q&A tab: asks the local LLM a question about the event log and shows its answer, SQL and rows.
 def render_history_qa(ready: bool):
     st.caption("Exemples : " + " · ".join(f"« {q} »" for q in HISTORY_EXAMPLES))
     with st.form("ai_question", border=False):
@@ -687,6 +703,7 @@ def render_history_qa(ready: bool):
                     st.dataframe(pd.DataFrame(res["rows"], columns=res["columns"]), hide_index=True)
 
 
+# Lays out the player screen and returns empty placeholders for metrics, video, slot table, alerts and board.
 def render_player(ep):
     # The playback loop never ends the script run, so leftovers from the browse screen would stay visible.
     st.markdown('<style>[data-stale="true"] { display: none; }</style>', unsafe_allow_html=True)
@@ -740,6 +757,7 @@ JPEG_QUALITY = 85
 PANEL_REFRESH_S = 0.5  # metrics + slot table: ~2 Hz instead of every frame
 
 
+# Encodes a BGR frame to JPEG bytes, used both for display and for the replay cache.
 def encode_jpeg(bgr: np.ndarray) -> bytes:
     # Encoded once here; st.image passes JPEG bytes straight through (no re-encode), and the
     # same bytes are what the replay cache stores.
@@ -750,6 +768,7 @@ class PlayerUI:
     """Pushes frames to the page every time, but the metrics and the slot table (a full
     dataframe re-sent to the browser) only ~2x per second, and alerts only when they change."""
 
+    # Keeps the (slot_id, name) list and sets up the incident log, refresh timers and recorder slot.
     def __init__(self, slots):
         self.slots = slots  # [(slot_id, name), ...]
         self._last_panel = 0.0
@@ -759,6 +778,7 @@ class PlayerUI:
         self._t0 = time.perf_counter()
         self.recorder = None  # EventRecorder (live analysis) or RunViewer (replay): LLM badges
 
+    # Shows a frame, feeds the incident log/recorder, and refreshes metrics, board and alert bar when due.
     def show(self, jpeg: bytes, rec: dict, force: bool = False, t: float = None,
              frame: np.ndarray = None, tracks: list = None):
         """t: video time in seconds (defaults to the time since playback started).
@@ -783,6 +803,7 @@ class PlayerUI:
             self._last_alert = alert
             alert_placeholder.markdown(self.alert_bar(alert), unsafe_allow_html=True)
 
+    # Redraws the incident board: per-type counts plus the incident table with LLM check and decision badges.
     def _board(self):
         c = self.log.counts()
         board_summary_placeholder.caption(
@@ -798,6 +819,7 @@ class PlayerUI:
         # Fixed height: the board grows inside its own scroll area, not the page.
         board_table_placeholder.dataframe(df, width="stretch", height=260, hide_index=True)
 
+    # Returns the HTML of the one-line alert bar (a green "no incident" bar when alert is None).
     @staticmethod
     def alert_bar(alert) -> str:
         """Fixed-height, single-line incident bar (full text in the tooltip)."""
@@ -806,6 +828,7 @@ class PlayerUI:
         rich = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(text))
         return f'<div class="pw-alert {kind}" title="{plain}"><span>{rich}</span></div>'
 
+    # Updates the five headline metrics and the slot status table (free/occupied, car, dwell time).
     def _panel(self, rec):
         incidents = len(rec["obstructions"]) + len(rec["straddles"]) + len(rec["collisions"])
         metric_free.metric("Places Libres", f"{rec['free']} / {rec['total']}")
@@ -827,6 +850,7 @@ class PlayerUI:
                 rows.append({"Place": name, "État": "🟢 Libre", "Véhicule": "-", "Temps Stationné": "-"})
         table_placeholder.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
+    # Builds the alert-bar message from a frame record: ("error"/"warning", text), collisions first, or None.
     @staticmethod
     def _alert(rec):
         errors, warnings = [], []
@@ -847,6 +871,7 @@ class PlayerUI:
         return None
 
 
+# Opens an event-log run for this playback and attaches an EventRecorder (with LLM queues) to the UI.
 def attach_recorder(ui: PlayerUI, engine, source: str, kind: str, model: str = "",
                     fps: float = None, run_key: str = None) -> EventRecorder:
     """Log this run's events (and, with the LLM on, queue its alerts for review and its
@@ -860,6 +885,7 @@ def attach_recorder(ui: PlayerUI, engine, source: str, kind: str, model: str = "
     return ui.recorder
 
 
+# Returns the occupancy mode: "either" (car or non-asphalt) for upload videos in rule mode, else the sidebar's.
 def effective_occupancy_mode() -> str:
     """Uploaded videos without a trained slot CNN: a bay is full when a car is detected in it
     OR it does not look like empty asphalt (cars the detector misses on wide 4K views)."""
@@ -868,6 +894,7 @@ def effective_occupancy_mode() -> str:
     return occupancy_mode
 
 
+# Builds the SpatialEngine for the current episode, with its slot classifier and optional ML collision model.
 def build_engine():
     slot_classifier = None
     mode = effective_occupancy_mode()
@@ -893,12 +920,14 @@ def build_engine():
     return engine
 
 
+# Blocks with a spinner until the background detector warm-up on the GPU has finished.
 def wait_for_models():
     if not model_cache.warmup_ready():
         with status_placeholder, st.spinner("Warming up the detector on the GPU (first run after start-up only)…"):
             model_cache.wait_warmup()
 
 
+# Plays the selected simulated scenario in the player, logging its events until Back is pressed.
 def run_simulation():
     engine = build_engine()
     visualizer = ParkingVisualizer(slot_definitions=engine.slots)
@@ -912,6 +941,7 @@ def run_simulation():
         recorder.finish(complete=False)  # a simulation loops until Back is pressed
 
 
+# Endless loop that moves the scripted cars of scenario 1-5, runs the analytics and shows each frame.
 def _simulation_loop(engine, visualizer, ui, frame_idx, width, height):
 
     # Véhicules pour les différents scénarios
@@ -1072,6 +1102,7 @@ def _simulation_loop(engine, visualizer, ui, frame_idx, width, height):
         time.sleep(0.03)  # simulations render in ~ms: pace them to ~25 fps
 
 
+# Analyses a live webcam/IP stream frame by frame in the player, reconnecting when the feed drops.
 def run_live():
     live_source = st.session_state.get("webcam_url", "").strip() or 0
     cap = cv2.VideoCapture(live_source)
@@ -1106,6 +1137,7 @@ def run_live():
         pipe.close()
 
 
+# Plays a video: replays the cached analysis if nothing changed, otherwise analyses and records it.
 def run_video(path):
     ep_model = episode.get("model")
     if ep_model and os.path.exists(ep_model):
@@ -1129,6 +1161,7 @@ def run_video(path):
         analyse_and_record(path, key, ep_model, imgsz)
 
 
+# Streams a cached analysis from the chosen start time at the clip's fps, skipping frames when late.
 def play_replay(replay, key):
     """Stream a recorded analysis at the clip's own frame rate (frames are dropped, not
     slowed down, if the browser can't keep up)."""
@@ -1158,6 +1191,7 @@ def play_replay(replay, key):
         replay.close()
 
 
+# Runs tracking + analytics on every frame of a video, shows progress, and saves the replay and event log.
 def analyse_and_record(path, key, ep_model, imgsz):
     reader = FrameReader(path, keep_full=bool(episode.get("far_band")))
     if not reader.isOpened():
@@ -1220,6 +1254,7 @@ def analyse_and_record(path, key, ep_model, imgsz):
         pipe.close()
 
 
+# Returns this video's auto-built slot map path, building it from parked cars if needed (None on failure).
 def ensure_auto_slots(path: str, view: str):
     """Slot map built from the parked cars of this video (once; cached per video + view)."""
     sig = f"{Path(path).stem}_{os.path.getsize(path)}_{view}_v{AUTO_SLOTS_VERSION}"
@@ -1229,6 +1264,7 @@ def ensure_auto_slots(path: str, view: str):
     wait_for_models()
     last = [0.0]
 
+    # Slot-builder progress callback: updates the status bar at most every PANEL_REFRESH_S seconds.
     def progress(done, total):
         now = time.perf_counter()
         if now - last[0] >= PANEL_REFRESH_S or done == total:
@@ -1258,6 +1294,7 @@ def ensure_auto_slots(path: str, view: str):
     return str(out)
 
 
+# Returns tracker/engine options for an uploaded video from its camera view (and the slot map's far_band).
 def upload_settings(view: str, cfg_path: str) -> dict:
     """Tracker / engine settings for an uploaded video, like a preset does for the demos."""
     if view == "top_down":
@@ -1272,6 +1309,7 @@ def upload_settings(view: str, cfg_path: str) -> dict:
             "ground_gmc": True, "anchor_slots": True, "follow_far_band": True, "appearance": True}
 
 
+# Guesses once per file whether an uploaded video is "oblique" or "top_down" and returns that label.
 def detect_view(path: str) -> str:
     """Oblique or top-down, guessed from the first frame (cached per file)."""
     key = f"view_guess::{path}::{os.path.getsize(path)}"
@@ -1289,6 +1327,7 @@ def detect_view(path: str) -> str:
     return st.session_state[key]["view"]
 
 
+# Playback entry point: resolves an upload's view and slot map, checks the config, then runs sim/live/video.
 def run_dashboard():
     global config_file, episode
     if episode["id"] == "upload" and video_path and os.path.exists(video_path):

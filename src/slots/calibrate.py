@@ -11,6 +11,7 @@ import numpy as np
 
 
 class ParkingCalibrator:
+    # Stores source/output paths and drawing state, then loads any slots already saved in the JSON.
     def __init__(self, source_path: str = None, output_path: str = "configs/parking_slots.json",
                  ref_metres: float = None):
         self.source_path = source_path
@@ -27,6 +28,7 @@ class ParkingCalibrator:
         # Load existing slots if configuration file already exists
         self._load_existing_slots()
 
+    # Loads previously saved slots (and px/m scale if present) from the output JSON file.
     def _load_existing_slots(self):
         if os.path.exists(self.output_path):
             try:
@@ -41,6 +43,7 @@ class ParkingCalibrator:
             except Exception as e:
                 print(f"[WARN] Impossible de charger '{self.output_path}': {e}")
 
+    # Draws a fake asphalt lot with lane and bay lines, used when no video/image is given.
     def _create_synthetic_parking_frame(self, width: int = 1280, height: int = 720) -> np.ndarray:
         """Generates a synthetic parking background if no video is provided."""
         img = np.full((height, width, 3), (50, 50, 50), dtype=np.uint8) # Asphalt grey
@@ -61,6 +64,7 @@ class ParkingCalibrator:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
         return img
 
+    # Loads the reference frame from an image or the first video frame, else a synthetic frame.
     def load_frame(self):
         if self.source_path and os.path.exists(self.source_path):
             ext = os.path.splitext(self.source_path)[1].lower()
@@ -83,6 +87,7 @@ class ParkingCalibrator:
                 print(f"[INFO] Source '{self.source_path}' introuvable. Generation d'une frame simulee.")
             self.frame = self._create_synthetic_parking_frame()
 
+    # Handles clicks: first the 2 scale-reference points, then 4 corners per slot (auto-saved at 4).
     def mouse_callback(self, event, x, y, flags, param):
         if event == cv2.EVENT_LBUTTONDOWN:
             if self.ref_metres and self.px_per_metre is None:
@@ -110,6 +115,7 @@ class ParkingCalibrator:
                 print(f"[SUCCESS] Place '{new_slot['name']}' enregistree avec 4 coins !")
                 self.current_points.clear()
 
+    # Draws the reference line, saved slots, in-progress corners and the key-help banner on the image.
     def draw_hud(self, img: np.ndarray):
         # Reference line for real-world scale (if requested)
         if self.ref_metres:
@@ -154,6 +160,7 @@ class ParkingCalibrator:
         cv2.putText(img, hud_text, (15, h - 15),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
 
+    # Writes the slots (plus px/m scale if calibrated) to the output JSON file.
     def save_to_json(self):
         os.makedirs(os.path.dirname(self.output_path), exist_ok=True)
         payload = self.slots
@@ -164,6 +171,7 @@ class ParkingCalibrator:
         scale_note = f", echelle {self.px_per_metre:.1f} px/m" if self.px_per_metre else ""
         print(f"[OK] Configuration sauvegardee avec succes dans : '{self.output_path}' ({len(self.slots)} places{scale_note}).")
 
+    # Main OpenCV loop: shows the frame and handles save/quit/undo/clear/reset keys.
     def run(self):
         self.load_frame()
         cv2.namedWindow(self.window_name)

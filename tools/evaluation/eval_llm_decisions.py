@@ -42,6 +42,7 @@ CONSIGNE_FRESH = ("Journée portes ouvertes : tout véhicule à cheval sur deux 
                   "avertissement, priorité P3, quelle que soit l'occupation.")
 
 
+# Grading key: the decision the rulebook (with these thresholds / consigne) prescribes for one case's facts.
 def reference(f, t_short=30, t_long=120, occ=85, consigne=None):
     """Expected (rule, recidive, priority, action) under the rulebook with these thresholds."""
     kind, geo = f["incident"], f.get("controle_geometrique")
@@ -70,6 +71,7 @@ def reference(f, t_short=30, t_long=120, occ=85, consigne=None):
     return rule, False, p, a
 
 
+# Generates the synthetic incident facts to test: tuning set, fresh set, or (fresh="final") the final set.
 def cases(fresh=False):
     """fresh=False: the 38 cases of the first tuning round. fresh=True: 34 others (other
     durations / occupancies, 1 earlier incident = just below the repeat-offence threshold),
@@ -108,6 +110,7 @@ def cases(fresh=False):
     return out
 
 
+# Generates the 34 held-out final-score cases (written after tuning round 2) across all incident types.
 def final_cases():
     out = []
     for kind in ("COLLISION", "NEAR_MISS"):
@@ -134,6 +137,7 @@ def final_cases():
     return out
 
 
+# Returns the rulebook text with its thresholds swapped (10 s / 60 s / 70 %) to test it reads the numbers.
 def variant_policy(text):
     """Rulebook with other thresholds: 30 s -> 10 s, 120 s -> 60 s, 85 % -> 70 %."""
     for a, b in (("120 s", "60 s"), ("30 s", "10 s"), ("85 %", "70 %")):
@@ -141,6 +145,7 @@ def variant_policy(text):
     return text
 
 
+# Builds decision facts for every decidable incident stored in an event-log database.
 def real_cases(db):
     """Facts of every incident recorded in an event log, computed by the application exactly as
     for a live decision (src/llm/llm_decision.decision_facts). Opening the log adds the decision
@@ -151,6 +156,7 @@ def real_cases(db):
     return [decision_facts(log, e) for e in log.events() if e["type"] in DECIDED_TYPES]
 
 
+# Asks the model on each case, grades raw and guardrailed answers vs reference(); returns (rows, times).
 def run(name, policy, ref_kwargs, consigne="", fresh=False, facts=None):
     rows, times = [], []
     for f in facts if facts is not None else cases(fresh):
@@ -175,6 +181,7 @@ def run(name, policy, ref_kwargs, consigne="", fresh=False, facts=None):
     return rows, times
 
 
+# Formats one run's scores, timings, per-incident accuracy and error table as a Markdown section.
 def summary(name, rows, times):
     n = len(rows)
     final = sum(r[3] for r in rows)
@@ -201,6 +208,7 @@ def summary(name, rows, times):
     return "\n".join(lines) + "\n"
 
 
+# CLI: runs the selected case sets (base, variant, consigne, fresh, final, real) and prints/saves the report.
 def main():
     sys.stdout.reconfigure(encoding="utf-8")  # the Windows console's cp1252 has no ✅ / ❌
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

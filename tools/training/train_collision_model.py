@@ -32,6 +32,7 @@ LABEL_TO_INT = {l: i for i, l in enumerate(LABELS)}
 PX_TO_M = {"collision_dist_m": 1.0, "near_miss_dist_m": 1.6, "closing_speed_mps": 0.7}
 
 
+# Replays each simulated sample through TrackHistory to build per-frame pair features with run-up labels.
 def build_feature_table(parquet_path: Path) -> pd.DataFrame:
     df = pd.read_parquet(parquet_path)
     rows = []
@@ -69,6 +70,7 @@ def build_feature_table(parquet_path: Path) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# Baseline: predicts classes with the old distance/closing-speed rule converted to metres.
 def rule_baseline_predict(df: pd.DataFrame) -> np.ndarray:
     """Pixel rule ported to metres: collision if d<=1.0m closing >0.7 m/s; near-miss if d<=1.6m."""
     pred = np.full(len(df), LABEL_TO_INT["NORMAL"])
@@ -79,6 +81,7 @@ def rule_baseline_predict(df: pd.DataFrame) -> np.ndarray:
     return pred
 
 
+# Returns the mean warning time: seconds from each sample's first alert frame to its t_event.
 def mean_lead_time(df: pd.DataFrame, pred: np.ndarray, parquet_path: Path) -> float:
     """Average seconds between the first non-NORMAL prediction and the sample's t_event."""
     df = df.copy()
@@ -98,6 +101,7 @@ def mean_lead_time(df: pd.DataFrame, pred: np.ndarray, parquet_path: Path) -> fl
     return float(np.mean(leads)) if leads else float("nan")
 
 
+# CLI: trains the class-balanced 3-class LightGBM model, saves it + metadata, writes the evaluation report.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--parquet", type=Path, default=Path("data/sim/trajectories.parquet"))

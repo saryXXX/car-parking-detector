@@ -17,6 +17,7 @@ import numpy as np
 
 
 class CameraMotionCompensator:
+    # Sets up the ORB detector, matcher, keyframe state, and accumulated camera motion.
     def __init__(self, max_features: int = 500, proc_width: int = 640):
         # Features are matched on a downscaled copy (ORB on 1280 px was ~45 ms/frame); the
         # homography is rescaled back to full-frame coordinates.
@@ -39,6 +40,7 @@ class CameraMotionCompensator:
     # Minimum RANSAC inliers for a homography to be trusted.
     MIN_INLIERS = 25
 
+    # Matches ORB descriptors between two images and returns the RANSAC homography (or None).
     def _match_homography(self, kp_a, des_a, kp_b, des_b) -> Optional[np.ndarray]:
         """Homography mapping points of image A onto image B, or None if unreliable."""
         if des_a is None or des_b is None or len(des_a) < 10 or len(des_b) < 10:
@@ -57,6 +59,7 @@ class CameraMotionCompensator:
     GROUND_PAD = 1.0
     MIN_GROUND_FEATURES = 60
 
+    # Builds a feature mask around padded vehicle boxes (ground plane), or None if too few/too small.
     def _ground_mask(self, shape, boxes, s: float) -> Optional[np.ndarray]:
         """Mask (small-image coords) around vehicle boxes given in full-frame pixels. Cars sit
         on the ground plane, so features there follow the homography the slots need; roofs,
@@ -75,6 +78,7 @@ class CameraMotionCompensator:
             mask[c:e + 1, a:d + 1] = 255
         return mask if mask.mean() > 255 * 0.05 else None
 
+    # Matches this frame to the keyframe and returns the updated frame0 -> current homography.
     def update(self, frame: np.ndarray, ground_boxes=None) -> np.ndarray:
         """
         Estimates the homography frame0 -> current frame.
@@ -125,6 +129,7 @@ class CameraMotionCompensator:
         self.prev_gray, self.prev_kp, self.prev_des = gray, kp, des
         return self.accumulated_H
 
+    # Picks zone A/B/C from the camera's total horizontal pan and returns its id, name and pan.
     def get_active_zone_info(self) -> Dict:
         """
         Determines the active parking zone based on camera horizontal pan displacement (total_dx).
@@ -151,6 +156,7 @@ class CameraMotionCompensator:
             "pan_dy": self.total_dy
         }
 
+    # Warps slot polygons by the camera homography and returns them with centroid and visibility flag.
     def transform_polygons(
         self,
         slot_definitions: List[Dict],

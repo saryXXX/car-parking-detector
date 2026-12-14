@@ -16,6 +16,7 @@ from src.slots.slot_anchor import maybe_anchor
 
 
 class FramePipeline:
+    # Wires the spatial engine, tracker and renderer together and keeps the original slot/lane maps.
     def __init__(self, engine, tracker, visualizer, max_features: int = 500, ground_gmc: bool = False,
                  anchor_slots: bool = False, follow_far_band: bool = False):
         """ground_gmc: estimate camera motion from features around the vehicles only (the
@@ -39,6 +40,7 @@ class FramePipeline:
         self._last_H = np.eye(3)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gmc")
 
+    # Runs one frame through camera-motion, tracking, slot warp and analytics; returns image, stats, tracks.
     def process(self, frame: np.ndarray, t: float, fps_display: float = 30.0,
                 full_frame: Optional[np.ndarray] = None) -> Tuple[np.ndarray, Dict, List[Dict]]:
         """full_frame: the original high-resolution frame, if the tracker tiles its far band."""
@@ -70,6 +72,7 @@ class FramePipeline:
         vis = self.visualizer.render(frame, analytics, tracked, zone_info=zone_info, fps=fps_display)
         return vis, analytics, tracked
 
+    # Moves the tracker's far detection band along with the camera, or returns None once off-screen.
     @staticmethod
     def band_in_view(band, H, h: int, w: int):
         """Frame-0 band (top, bottom fractions of the height) as seen through homography H
@@ -82,5 +85,6 @@ class FramePipeline:
         top, bottom = max(0.0, ys.min() / h), min(1.0, ys.max() / h)
         return (top, bottom) if bottom - top > 0.02 else None
 
+    # Shuts down the background camera-motion worker thread.
     def close(self):
         self._pool.shutdown(wait=False)

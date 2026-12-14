@@ -27,6 +27,7 @@ from ultralytics import YOLO, solutions
 VEHICLE_NAMES = {"car", "van", "truck", "bus", "motorcycle", "motor", "vehicle", "occupied_slot"}
 
 
+# Returns the YOLO model's class ids whose names are vehicle types, so any weights (COCO, VisDrone) work.
 def vehicle_class_ids(model_path: str) -> list[int]:
     names = YOLO(model_path).names
     ids = [i for i, n in names.items() if n.lower() in VEHICLE_NAMES]
@@ -34,6 +35,7 @@ def vehicle_class_ids(model_path: str) -> list[int]:
     return ids
 
 
+# Rewrites our slot polygons in Ultralytics' "points" JSON format (scaled); returns the slot count.
 def convert_slots(config_path: Path, out_path: Path, scale: float) -> int:
     """Our config: [{"polygon": [[x,y],...]}, ...] -> Ultralytics: [{"points": [[x,y],...]}, ...]."""
     slots = json.loads(config_path.read_text(encoding="utf-8"))
@@ -42,6 +44,7 @@ def convert_slots(config_path: Path, out_path: Path, scale: float) -> int:
     return len(converted)
 
 
+# CLI: runs Ultralytics ParkingManagement on a video, writes the annotated video and a per-frame CSV.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)

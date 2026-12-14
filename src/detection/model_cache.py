@@ -21,6 +21,7 @@ _warm_started = False
 _warm_error: str = ""
 
 
+# Returns the cached YOLO model for (path, role), loading it once; resets tracker state for "track".
 def get_yolo(path: str, role: str = "track"):
     """Loaded YOLO for `path`. role: "track" (VehicleTracker), "detect" (aerial tiles),
     "classify" (slot classifier) -- one instance per role.
@@ -43,6 +44,7 @@ def get_yolo(path: str, role: str = "track"):
     return model
 
 
+# Thread body: loads each model and runs a dummy inference, recording any error, then flags done.
 def _warmup(specs: Iterable[Tuple[str, str, int]]):
     global _warm_error
     try:
@@ -56,6 +58,7 @@ def _warmup(specs: Iterable[Tuple[str, str, int]]):
         _warm_done.set()
 
 
+# Starts the background GPU warm-up thread once per process; later calls do nothing.
 def start_warmup(specs: Iterable[Tuple[str, str, int]]):
     """Load and run one dummy inference per (path, role, imgsz) in a background thread.
     Safe to call on every rerun: only the first call starts the thread."""
@@ -67,10 +70,12 @@ def start_warmup(specs: Iterable[Tuple[str, str, int]]):
     threading.Thread(target=_warmup, args=(list(specs),), daemon=True, name="yolo-warmup").start()
 
 
+# Returns True if the warm-up has finished or was never started.
 def warmup_ready() -> bool:
     return _warm_done.is_set() or not _warm_started
 
 
+# Waits (up to timeout) for the warm-up to finish; returns True if done or never started.
 def wait_warmup(timeout: float = 120.0) -> bool:
     """Block until the warm-up finishes (so a run doesn't race it for the same model)."""
     return _warm_done.wait(timeout) if _warm_started else True

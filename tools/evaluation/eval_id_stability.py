@@ -29,6 +29,7 @@ from tools.evaluation.eval_common import (REPORTS_DIR, NullVisualizer, add_video
 from tools.evaluation.eval_occupancy import load_labels  # noqa: E402
 
 
+# Returns the slot ids labelled occupied in every labelled frame (the cars that never move).
 def always_parked(labels: Dict[int, Dict[int, int]]) -> List[int]:
     """Slots labelled occupied in every labelled frame (and labelled in all of them)."""
     frames = list(labels.values())
@@ -40,6 +41,7 @@ def always_parked(labels: Dict[int, Dict[int, int]]) -> List[int]:
     return sorted(sid for sid in ids if all(f[sid] == 1 for f in frames))
 
 
+# Computes ID-stability stats from each slot's per-frame car ids: distinct IDs, switches/min, coverage.
 def stability(seq: Dict[int, List[Optional[int]]], fps: float) -> Dict:
     """seq: slot id -> car id per frame (None = no car assigned that frame)."""
     rows = {}
@@ -63,6 +65,7 @@ def stability(seq: Dict[int, List[Optional[int]]], fps: float) -> Dict:
     }
 
 
+# Runs the pipeline up to last_frame, recording each slot's assigned car id; returns (seq, fps, speed).
 def run(cfg: Dict, slots: List[int], last_frame: int):
     from src.analytics.pipeline import FramePipeline
     from src.video.video_io import FrameReader
@@ -88,6 +91,7 @@ def run(cfg: Dict, slots: List[int], last_frame: int):
     return seq, reader.fps, n / max(time.perf_counter() - started, 1e-9)
 
 
+# CLI: measures whether parked cars keep one track ID and writes the Markdown/JSON report.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_video_args(ap)

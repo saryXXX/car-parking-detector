@@ -31,12 +31,14 @@ PASSING_MISS = 0.8     # car widths: a pair passing further apart than this is n
 CAR_WIDTH_M = 1.8      # the unit when ground positions in metres are available
 
 
+# Converts boxes to one ground point each: bottom-centre for oblique cameras, centre for top-down.
 def _points(boxes: np.ndarray, view: str) -> np.ndarray:
     x = (boxes[:, 0] + boxes[:, 2]) / 2
     y = boxes[:, 3] if view == "oblique" else (boxes[:, 1] + boxes[:, 3]) / 2
     return np.stack([x, y], axis=1)
 
 
+# Builds the pair's relative position around the alert, in car widths (metres if calibrated), and fits it.
 def features(track: Dict[str, List[Sequence[float]]], view: str = "oblique") -> Optional[Dict]:
     """Relative-motion measurements of one alert, or None if the cars were not seen together enough."""
     if track.get("GA") and track.get("GB"):
@@ -55,6 +57,7 @@ def features(track: Dict[str, List[Sequence[float]]], view: str = "oblique") -> 
     return _relative_motion(t, p, scale_px=round(scale, 1))
 
 
+# Same as features() but from the cars' calibrated ground positions, using a 1.8 m car width as unit.
 def _features_ground(track: Dict) -> Optional[Dict]:
     a = {round(r[0], 3): r[1:] for r in track["GA"] if WINDOW[0] <= r[0] <= WINDOW[1]}
     b = {round(r[0], 3): r[1:] for r in track["GB"] if WINDOW[0] <= r[0] <= WINDOW[1]}
@@ -65,6 +68,7 @@ def _features_ground(track: Dict) -> Optional[Dict]:
     return _relative_motion(np.array(ts), p, ground=True)
 
 
+# Fits the two cars' relative motion and returns speed, current/min distance, miss distance, closing.
 def _relative_motion(t: np.ndarray, p: np.ndarray, **extra) -> Dict:
     v = np.polyfit(t, p, 1)[0]                       # relative velocity, car widths / s
     p0 = p[np.argmin(np.abs(t))]                     # relative position at the alert
@@ -82,6 +86,7 @@ def _relative_motion(t: np.ndarray, p: np.ndarray, **extra) -> Dict:
             "n": len(t), **extra}
 
 
+# Labels an alert a false alarm if the cars are still relative to each other or just driving past.
 def assess(track: Dict, view: str = "oblique") -> Dict:
     """{"verdict": "false_alarm" | "keep" | "unknown", "reason": French text, "features": {...}}.
     "keep" means the geometry cannot rule the alert out; it never confirms a collision."""

@@ -22,6 +22,7 @@ import numpy as np
 
 
 class AsphaltClassifier:
+    # Stores the shrink, colour-distance and lo/hi thresholds and the per-frame result cache.
     def __init__(self, every_n_frames: int = 3, shrink: float = 0.6, color_dist: float = 25.0,
                  min_px: int = 6, uniform_share: float = 0.4, lo: float = 0.2, hi: float = 0.5):
         """A bay whose off-asphalt share is <= lo reads p=0, >= hi reads p=1 (linear between)."""
@@ -31,6 +32,7 @@ class AsphaltClassifier:
         self._frame_count = 0
         self._last: Dict[int, float] = {}
 
+    # Returns the LAB pixels inside the bay polygon shrunk towards its centre (empty if too small).
     def _inner_pixels(self, lab: np.ndarray, polygon) -> np.ndarray:
         p = np.asarray(polygon, np.float32)
         c = p.mean(0)
@@ -43,6 +45,7 @@ class AsphaltClassifier:
         cv2.fillPoly(m, [inner - [x0, y0]], 1)
         return lab[y0:y1, x0:x1][m.astype(bool)]
 
+    # Estimates asphalt colour from the most uniform bays; returns each bay's share of off-asphalt pixels.
     def scores(self, frame: np.ndarray, slots: List[Dict]) -> Dict[int, float]:
         """{slot_id: share of off-asphalt pixels} for the slots big enough to judge."""
         lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -57,6 +60,7 @@ class AsphaltClassifier:
         ref = np.median(meds[uniform], 0)
         return {k: float((np.linalg.norm(px[k] - ref, axis=1) > self.color_dist).mean()) for k in ids}
 
+    # Every n frames maps off-asphalt shares to p(occupied) in [0, 1]; returns cached values in between.
     def predict(self, frame: np.ndarray, slots: List[Dict]) -> Dict[int, float]:
         self._frame_count += 1
         if self._last and self._frame_count % self.every_n_frames != 0:

@@ -24,6 +24,7 @@ import shutil
 from pathlib import Path
 
 
+# Makes sure a val/ split exists, moving val_frac of each train/ class into it (or exits if that is 0).
 def ensure_val_split(data_root: Path, val_frac: float):
     train_dir = data_root / "train"
     val_dir = data_root / "val"
@@ -47,6 +48,7 @@ def ensure_val_split(data_root: Path, val_frac: float):
         print(f"  {label_dir.name}: moved {n_val}/{len(images)} to val")
 
 
+# CLI: fine-tunes the PKLot slot classifier (or trains from ImageNet with --base scratch) using Ultralytics.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", required=True, type=Path, help="Dataset root from build_slot_dataset.py")

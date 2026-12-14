@@ -43,6 +43,7 @@ Labels = Dict[int, Dict[int, int]]           # frame -> slot id -> 0/1
 Predictions = Dict[int, Dict[int, bool]]     # frame -> visible slot id -> occupied
 
 
+# Reads the occupancy label CSV into {frame: {slot_id: 0/1}}.
 def load_labels(path) -> Labels:
     by_frame: Labels = defaultdict(dict)
     with open(path, newline="", encoding="utf-8") as f:
@@ -51,6 +52,7 @@ def load_labels(path) -> Labels:
     return dict(by_frame)
 
 
+# Compares predicted vs labelled occupancy on visible slots: overall metrics, count error, per-slot stats.
 def score(labels: Labels, preds: Predictions) -> Dict:
     """Compare labels with predictions. Slots missing from preds[frame] were out of view."""
     y_true: List[int] = []
@@ -88,11 +90,13 @@ def score(labels: Labels, preds: Predictions) -> Dict:
             "per_slot": {str(sid): s for sid, s in sorted(per_slot.items())}}
 
 
+# Groups slots two ways for the report: by name series letter and by polygon-area third (small/medium/large).
 def slot_groups(slots: List[Dict]) -> Dict[str, Dict[int, str]]:
     """Two ways to split the score:
     * series: the letters of the slot name (Slot_A1 -> "A", Slot_M12 -> "M"), i.e. how the
       slot was made (painted-line trace, auto-detected car, hand-drawn...);
     * size: thirds by polygon area in frame 0. On an oblique camera small = far away."""
+    # Returns a polygon's area in pixels (shoelace formula).
     def area(poly):
         x, y = np.asarray(poly, float).T
         return 0.5 * abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1)))
@@ -108,6 +112,7 @@ def slot_groups(slots: List[Dict]) -> Dict[str, Dict[int, str]]:
     return {"series": series, "size": size}
 
 
+# Sums per-slot confusion counts by group and returns accuracy/precision/recall metrics for each group.
 def breakdown(per_slot: Dict[str, Dict], groups: Dict[int, str]) -> Dict[str, Dict]:
     """binary_metrics per group, from the per-slot confusion counts."""
     acc = defaultdict(lambda: {"tp": 0, "tn": 0, "fp": 0, "fn": 0, "slots": 0})
@@ -124,6 +129,7 @@ def breakdown(per_slot: Dict[str, Dict], groups: Dict[int, str]) -> Dict[str, Di
     return out
 
 
+# Runs the pipeline in one occupancy mode (rule/cnn/fusion) to the last labelled frame and scores it.
 def run_mode(cfg: Dict, labels: Labels, mode: str, weights: str) -> Dict:
     from src.analytics.pipeline import FramePipeline
     from src.video.video_io import FrameReader
@@ -169,6 +175,7 @@ def run_mode(cfg: Dict, labels: Labels, mode: str, weights: str) -> Dict:
     return result
 
 
+# Renders the occupancy results of all modes, worst slots and per-group breakdowns as a Markdown report.
 def to_markdown(cfg: Dict, labels_path: str, rows: List[Dict], groups: Dict = None) -> str:
     out = ["# Occupancy evaluation", "", f"- Video: {describe(cfg)}", f"- Slot config: `{cfg['config']}`",
            f"- Labels: `{labels_path}`", "",
@@ -202,6 +209,7 @@ def to_markdown(cfg: Dict, labels_path: str, rows: List[Dict], groups: Dict = No
     return "\n".join(out) + "\n"
 
 
+# CLI: scores occupancy for each requested mode against the labels and writes the Markdown/JSON report.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_video_args(ap)

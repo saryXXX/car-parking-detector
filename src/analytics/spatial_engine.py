@@ -21,6 +21,7 @@ import numpy as np
 
 
 class SpatialEngine:
+    # Sets the camera mode, alert thresholds and models, loads the slot map and resets per-slot state.
     def __init__(
         self,
         config_path: str = "configs/parking_slots.json",
@@ -123,6 +124,7 @@ class SpatialEngine:
         # Immunise le calcul contre le jitter sous-pixel (+/- 2px de YOLO)
         self.pair_distance_windows: Dict[Tuple[int, int], deque] = {}
 
+    # Reads slots, lane zones, px-per-metre scale and ground homography from the config file or list.
     def _load_config(self):
         if isinstance(self.config_path, list):
             raw = self.config_path
@@ -142,10 +144,12 @@ class SpatialEngine:
             self.slots = raw
             self.lane_zones = []
 
+    # Replaces the lane zones with this frame's camera-motion-compensated polygons.
     def set_dynamic_lane_zones(self, updated_lane_zones: List[Dict]):
         """Camera-motion-compensated lane zone polygons (see motion_compensator.transform_polygons)."""
         self.lane_zones = updated_lane_zones
 
+    # Replaces the slots with this frame's warped polygons and creates state for any new slot id.
     def set_dynamic_slots(self, updated_slots: List[Dict]):
         """Met à jour dynamiquement les places après compensation de mouvement caméra."""
         self.slots = updated_slots
@@ -156,16 +160,19 @@ class SpatialEngine:
                 self.occupancy_state[sid] = False
                 self.dwell_data[sid] = {"car_id": None, "occupied_since": None, "elapsed_seconds": 0.0}
 
+    # Returns the bottom-centre of a box, used as the car's ground contact point.
     @staticmethod
     def get_bottom_contact_point(bbox: Tuple[float, float, float, float]) -> Tuple[int, int]:
         x1, y1, x2, y2 = bbox
         return int((x1 + x2) / 2.0), int(y2)
 
+    # Returns True if the point lies inside or on the edge of the given slot or lane polygon.
     def is_point_in_slot(self, point: Tuple[int, int], slot_polygon: List[List[int]]) -> bool:
         pts = np.array(slot_polygon, np.int32)
         dist = cv2.pointPolygonTest(pts, (float(point[0]), float(point[1])), measureDist=False)
         return dist >= 0
 
+    # Returns 9 sample points over the lower part of the box, the car's footprint in oblique views.
     @staticmethod
     def get_footprint_samples(bbox: Tuple[float, float, float, float]) -> List[Tuple[float, float]]:
         """3x3 grid over the lower 2/3 of the bbox (the car's ground footprint, avoiding
@@ -182,6 +189,7 @@ class SpatialEngine:
         xs = (x1 + w * 0.15, x1 + w * 0.5, x1 + w * 0.85)
         return [(x, y) for y in ys for x in xs]
 
+    # Returns 9 sample points inside the box's inner area, the car's footprint in drone views.
     @staticmethod
     def get_topdown_samples(bbox: Tuple[float, float, float, float]) -> List[Tuple[float, float]]:
         """3x3 grid over the inner 60% of the bbox, away from edges shared with neighbours."""
@@ -189,6 +197,7 @@ class SpatialEngine:
         w, h = x2 - x1, y2 - y1
         return [(x1 + w * fx, y1 + h * fy) for fy in (0.2, 0.5, 0.8) for fx in (0.2, 0.5, 0.8)]
 
+    # Estimates how much of a car (no mask) sits in a slot: share of its footprint samples inside it.
     def slot_footprint_overlap(self, bbox: Tuple[float, float, float, float], slot_polygon: List[List[int]]) -> float:
         """Fraction of the vehicle's footprint samples that fall inside this slot polygon."""
         samples = self.get_topdown_samples(bbox) if self.top_down else self.get_footprint_samples(bbox)
@@ -197,6 +206,7 @@ class SpatialEngine:
         hits = sum(1 for x, y in samples if cv2.pointPolygonTest(pts, (float(x), float(y)), False) >= 0)
         return hits / len(samples)
 
+    # Returns the share of a car's segmentation mask (optionally its ground band) inside a slot.
     @staticmethod
     def slot_mask_overlap(vehicle_mask: List[List[float]], slot_polygon: List[List[int]],
                           ground_band: Optional[float] = None) -> float:
@@ -212,6 +222,7 @@ class SpatialEngine:
         raster = SpatialEngine.vehicle_raster(vehicle_mask, ground_band)
         return SpatialEngine.raster_slot_overlap(raster, slot_polygon)
 
+    # Draws a car's mask once on a small local canvas so it can be tested against many slots.
     @staticmethod
     def vehicle_raster(vehicle_mask: List[List[float]], ground_band: Optional[float] = None):
         """Rasterize a vehicle mask (optionally cut to its ground band) ONCE on a small canvas
@@ -239,6 +250,7 @@ class SpatialEngine:
             return None
         return veh_mask, offset, area
 
+    # Returns the share of a pre-drawn car mask that falls inside a slot polygon (0 if no mask).
     @staticmethod
     def raster_slot_overlap(raster, slot_polygon: List[List[int]]) -> float:
         """Fraction of a `vehicle_raster` that lies inside `slot_polygon`. The slot is drawn
@@ -251,6 +263,7 @@ class SpatialEngine:
         cv2.fillPoly(slot_mask, [slot_local], 1)
         return cv2.countNonZero(cv2.bitwise_and(veh_mask, slot_mask)) / area
 
+    # Detects two boxes on one car (e.g. roof box inside body box) so they don't raise a collision.
     @staticmethod
     def same_vehicle(b1, b2) -> bool:
         """Two boxes on ONE car: same left and right edges (> 90 % horizontal overlap, widths
@@ -264,6 +277,7 @@ class SpatialEngine:
         iy = min(b1[3], b2[3]) - max(b1[1], b2[1])
         return ix > 0.9 * min(w1, w2) and iy > 0.4 * min(h1, h2)
 
+    # Predicts when two moving boxes will first touch within the horizon, or None if they won't.
     @staticmethod
     def time_to_overlap(b1, v1, b2, v2, horizon: float, margin: float) -> Optional[float]:
         """Earliest t in [0, horizon] s at which b1 and b2 (each grown by `margin` px), moving
@@ -283,6 +297,7 @@ class SpatialEngine:
                 return None
         return lo
 
+    # Returns the intersection area of two boxes divided by the smaller box's area.
     def compute_bbox_overlap(self, boxA: Tuple[float, float, float, float], boxB: Tuple[float, float, float, float]) -> float:
         xA = max(boxA[0], boxB[0])
         yA = max(boxA[1], boxB[1])
@@ -293,6 +308,7 @@ class SpatialEngine:
         minArea = min((boxA[2] - boxA[0]) * (boxA[3] - boxA[1]), (boxB[2] - boxB[0]) * (boxB[3] - boxB[1]))
         return (interArea / float(minArea)) if minArea > 0 else 0.0
 
+    # Per-frame analysis: slot occupancy and dwell, ground speeds, bad parking, lane blocks, collisions.
     def update(
         self,
         tracked_vehicles: List[Dict],
@@ -322,6 +338,7 @@ class SpatialEngine:
         claim_score: Dict[int, float] = {}
         cars_in_slots = set()
 
+        # Gives the slot to this car if it covers it more than the current holder (parked car gets a bonus).
         def claim(sid: int, car_id: int, frac: float):
             """Credit slot `sid` to the vehicle covering it most. Previously the LAST vehicle
             checked won, so a 1-3 frame duplicate detection over a parked car took the slot

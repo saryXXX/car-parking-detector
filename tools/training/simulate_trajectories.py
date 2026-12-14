@@ -51,6 +51,7 @@ SCENES = (("reverse_out", 0.6), ("drive_past", 0.2), ("parked_pair", 0.2))
 PARKED_Y = AISLE_Y + CAR_LEN / 2 + 0.3  # centre of a car parked nose-in above the aisle
 
 
+# Returns the car's 4.5 x 1.8 m footprint as a shapely rectangle at (x, y), rotated by heading.
 def car_polygon(x, y, heading):
     """Axis-free rectangle centred at (x, y), rotated by heading (radians)."""
     hl, hw = CAR_LEN / 2, CAR_WID / 2
@@ -61,6 +62,7 @@ def car_polygon(x, y, heading):
     return Polygon(rotated + np.array([x, y]))
 
 
+# Solves for the time until two 1.2 m discs touch given relative position/velocity; inf if they never do.
 def ttc_discs(p_rel, v_rel, r=1.2):
     """Time to collision for two discs of radius r, relative position/velocity p, v."""
     a = v_rel @ v_rel
@@ -75,6 +77,7 @@ def ttc_discs(p_rel, v_rel, r=1.2):
     return t if t > 0 else np.inf
 
 
+# Simulates one random two-car scene, labels it from exact geometry, adds noise/drops; returns (df, meta).
 def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brake_b=0.3):
     fps = int(rng.choice([10, 15, 25, 30]))
     duration = rng.uniform(4, 8)
@@ -180,6 +183,7 @@ def simulate_one(rng: np.random.Generator, sample_id: int, p_brake_a=0.5, p_brak
     return df, meta
 
 
+# Parses a holdout expression like "B_speed>5" into (field name, comparison function).
 def parse_holdout(expr: str):
     m = re.match(r"\s*(\w+)\s*(>=|<=|>|<|==)\s*([\d.]+)\s*", expr)
     if not m:
@@ -190,6 +194,7 @@ def parse_holdout(expr: str):
     return field, ops[op]
 
 
+# CLI: simulates N samples, assigns train/val splits, writes the parquet and optional preview GIFs.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n", type=int, default=20000)
@@ -247,6 +252,7 @@ def main():
                 dots = {c: ax.plot([], [], "o", ms=10, label=c)[0] for c in ("A", "B")}
                 frames = sorted(sdf.frame.unique())
 
+                # Animation callback: moves each car's dot to its position at frame f.
                 def update(f, sdf=sdf, dots=dots):
                     for c, dot in dots.items():
                         row = sdf[(sdf.car == c) & (sdf.frame == f)]

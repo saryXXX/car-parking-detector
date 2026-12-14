@@ -13,6 +13,7 @@ import numpy as np
 import time
 
 
+# Returns a polygon's integer centroid (mean x, mean y), matching np.mean but faster on small polygons.
 def _centroid(polygon) -> tuple:
     """int(np.mean(xs)), int(np.mean(ys)) -- without numpy's per-call overhead (~23 ms/frame
     for 235 slots). Below 8 values numpy sums sequentially from 0.0, exactly like sum(), so
@@ -39,12 +40,15 @@ class ParkingVisualizer:
     # Slots / cars narrower than this get no text label (far rows of a wide oblique view).
     MIN_LABEL_WIDTH_PX = 60
 
+    # Stores the slot definitions to draw.
     def __init__(self, slot_definitions: List[Dict]):
         self.slot_defs = slot_definitions
 
+    # Replaces the slots to draw (e.g. after camera-motion warping).
     def set_dynamic_slots(self, updated_slots: List[Dict]):
         self.slot_defs = updated_slots
 
+    # Draws slots, vehicles, straddle/collision alerts and the stats HUD; returns the annotated frame.
     def render(
         self,
         frame: np.ndarray,
