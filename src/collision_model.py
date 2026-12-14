@@ -4,11 +4,10 @@ runtime integration step). Applies the same 3-frame hysteresis idea used for slo
 occupancy, so a single noisy frame does not flip the alert state.
 
 NOTE on units: the model was trained on metric features from the synthetic simulator
-(tools/simulate_trajectories.py + tools/train_collision_model.py). Converting real
-tracked pixel positions to metres is add-on A (homography), which is not built yet.
-Until then, `pixel_to_metre_scale` applies a single constant scale factor (the same
-75 px -> 1.0 m rule-of-thumb used for the ported baseline) as a stand-in: it is NOT a
-substitute for a calibrated homography and should be replaced once add-on A exists.
+(tools/simulate_trajectories.py + tools/train_collision_model.py). Cameras with a ground
+calibration (add-on A, tools/calibrate_ground.py) pass real metres per track. Others fall
+back to `pixel_to_metre_scale`, a single constant (75 px -> 1.0 m), which is only a
+stand-in for a calibration.
 """
 
 import json
@@ -19,7 +18,7 @@ from typing import Dict, List, Optional, Tuple
 import lightgbm as lgb
 import numpy as np
 
-from src.trajectory_features import FEATURE_NAMES, TrackHistory, TrackSample, pair_features
+from src.trajectory_features import FEATURE_NAMES, TrackHistory, pair_features
 
 PX_PER_METRE_FALLBACK = 75.0  # matches SpatialEngine's collision_dist_threshold=75px == 1.0 m
 
@@ -44,17 +43,16 @@ class CollisionModel:
             self._histories[track_id] = TrackHistory()
         return self._histories[track_id]
 
-    def update_track(self, track_id: int, bbox, t: float):
-        """Push one frame of a track's bottom-centre position (pixels) converted to metres."""
-        x_px = (bbox[0] + bbox[2]) / 2.0
-        y_px = bbox[3]
+    def update_track(self, track_id: int, bbox, t: float, ground_m=None):
+        """Push one frame of a track's position in metres: `ground_m` when the camera has a
+        ground calibration (config "ground_homography"), else the bottom-centre pixel times
+        the constant fallback scale."""
+        if ground_m is not None:
+            x, y = float(ground_m[0]), float(ground_m[1])
+        else:
+            x, y = (bbox[0] + bbox[2]) / 2.0 * self.scale, bbox[3] * self.scale
         hist = self._get_history(track_id)
-        heading = hist.latest.heading if hist.samples else 0.0
-        if hist.samples:
-            dx, dy = x_px - hist.latest.x / self.scale, y_px - hist.latest.y / self.scale
-            if abs(dx) > 1e-3 or abs(dy) > 1e-3:
-                heading = float(np.arctan2(dy, dx))
-        hist.push(TrackSample(t=t, x=x_px * self.scale, y=y_px * self.scale, heading=heading))
+        hist.push_position(t, x, y)
 
     def predict(self, pairs: List[Tuple[int, int]], fps: float, t: float) -> List[Dict]:
         """pairs: list of (track_id_a, track_id_b) for tracks closer than ~8 m.

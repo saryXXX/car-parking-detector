@@ -73,6 +73,15 @@ A switch in the Streamlit settings menu chooses **Rules** or **ML** for occupanc
 
 ## A. Ground-plane homography (prerequisite, half a day)
 
+> **Status (December 2026): done for the commercial lot (r1).** `tools/calibrate_ground.py` fits the
+> homography from the painted bays A1–A9 / B1–B9 (UK bays, 2.4 × 4.8 m) and writes it into
+> `configs/commercial_parking_zones.json` as `ground_homography.image_to_metres`. Error on the bay
+> corners: mean 0.09 m. Fitting on one row and predicting the other gives 0.11–0.14 m. `SpatialEngine` uses it for the near-miss
+> gap and closing speed in metres, `CollisionModel` gets real metres, and the alert check
+> (`src/alert_geometry.py`) measures in car widths of 1.8 m. Cameras without a calibration keep the
+> pixel rules. Built differently from the plan below: no separate `homography.py`; the matrix
+> lives in the slot config, in frame-0 coordinates, composed with the camera-motion homography.
+
 **Why:** every distance, speed and time-to-collision must be in metres and seconds, not pixels. Speeds in pixels per second are also wrong whenever the camera moves.
 
 **Steps**
@@ -248,6 +257,8 @@ Tasks:
 
 ## D. Track and event logging (data collection, half a day)
 
+> **Status (December 2026): done** as `src/event_log.py` + `src/event_recorder.py` (events, not per-frame tracks).
+
 **Why:** the collision model (E/F) and the LLM layer (G) both need history. The app currently forgets everything after each frame.
 
 **Schema (SQLite, `data/events.db`)**
@@ -345,6 +356,13 @@ Also export 20 random samples as small matplotlib GIFs to data/sim/preview/ for 
 
 ## F. Learned collision and near-miss model (ML, 2–3 days)
 
+> **Status (December 2026): v3 built, still opt-in.** LightGBM on the F1 features, trained on the
+> E simulator (now with parked pairs 2.4–8 m apart and cars driving past). Velocity is smoothed over 0.5 s,
+> and the heading is computed the same way in training and at runtime. Per clip on held-out
+> simulations, 23 % of normal clips raise a false alarm (v1: 62 %), and 89 % of near misses and collisions are caught.
+> On the real commercial lot it still raises dozens of alerts where the rules raise none,
+> so rule mode stays the default. Details: handbook S10, [`reports/collision_eval.md`](reports/collision_eval.md).
+
 ### F1. Features (per pair of tracks, per frame, over the last 1 s)
 
 All values are in metres and seconds (add-on A):
@@ -432,6 +450,8 @@ Keep each module small and dependency-light (numpy, pandas, lightgbm, shapely).
 ---
 
 ## G. LLM layer with a free local model (event level, 2 days)
+
+> **Status (December 2026): built.** G2 and G3 work. G1 is built but not reliable with `qwen3.5:4b`, so it is opt-in and experimental. Added beyond this plan: **G4, the dispatcher**. The LLM decides the priority and action of every incident from an editable French rulebook (`src/llm_decision.py`, `prompts/parking_policy.md`); its final decision is right in 98 % of 56 real incidents. See [`reports/llm_assistant_findings.md`](reports/llm_assistant_findings.md).
 
 **Rule:** the LLM never runs per frame. It runs on **events** (seconds of latency are fine) and on **questions**. Detection stays with the vision models.
 

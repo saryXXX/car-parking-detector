@@ -4,3 +4,4 @@ opencv-python-headless>=4.8.0
 scipy>=1.10
 pytest>=7
 ruff>=0.5
+pydantic>=2.0

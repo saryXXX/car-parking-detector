@@ -232,3 +232,53 @@ def test_slot_goes_to_the_car_covering_it_most():
     eng = engine()
     a = run(eng, [[car(5, (180, 110, 260, 290)), car(6, IN_SLOT_1)]])[-1]  # 5 mostly in slot 2
     assert eng.dwell_data[1]["car_id"] == 6 and a["states"][1]
+
+
+# ------------------------------------------------- calibrated oblique camera (metres)
+
+def calibrated_engine(tmp_path, m_per_px_x=0.05, m_per_px_y=0.125, **kw):
+    """Oblique engine whose config maps the image to metres (x / 20, y / 8 by default:
+    depth is compressed on screen, like a camera looking across a lot)."""
+    import json
+    path = tmp_path / "cfg.json"
+    path.write_text(json.dumps({"slots": SLOTS, "ground_homography": {
+        "image_to_metres": [[m_per_px_x, 0, 0], [0, m_per_px_y, 0], [0, 0, 1]]}}))
+    return SpatialEngine(config_path=str(path), fps=FPS, oblique=True, **kw)
+
+
+def test_calibrated_head_on_approach_alerts_with_ground_distance(tmp_path):
+    results = approach(calibrated_engine(tmp_path), gap0=240, step=5, n=28)
+    kinds = [c["type"] for r in results for c in r["collision_alerts"]]
+    assert "NEAR_MISS" in kinds and "COLLISION" in kinds
+    assert kinds.index("NEAR_MISS") < kinds.index("COLLISION")
+    assert all("dist_m" in c for r in results for c in r["collision_alerts"])
+
+
+def test_calibrated_car_passing_behind_is_metres_away_even_without_the_pixel_gate(tmp_path):
+    eng = calibrated_engine(tmp_path)
+    eng.OBLIQUE_SAME_DEPTH = 10.0  # pixel depth gate off: only the metres can stop it
+    parked = (240, 336, 330, 384)
+    # 32 px higher on screen = 4 m further on the ground; on screen the ground bands overlap.
+    results = [eng.update([car(12, parked), car(606, (20 + 4 * i, 312, 120 + 4 * i, 352))],
+                          current_time=i / FPS) for i in range(60)]
+    assert all(r["collision_alerts"] == [] for r in results)
+
+
+def test_far_from_the_camera_metres_are_not_used(tmp_path):
+    # 0.3 m per pixel: box jitter would look like motion, so the pixel rule applies instead.
+    eng = calibrated_engine(tmp_path, m_per_px_x=0.3, m_per_px_y=0.3)
+    jitter = [0, 3, -2, 2, -3, 1]
+    results = [eng.update([car(1, (100 + jitter[i % 6], 100, 130 + jitter[i % 6], 120)),
+                           car(2, (133 - jitter[i % 6], 100, 163 - jitter[i % 6], 120))],
+                          current_time=i / FPS) for i in range(60)]
+    assert all(r["collision_alerts"] == [] for r in results)
+    v = {"id": 9, "bbox": (100, 100, 130, 120)}
+    eng.update([v], current_time=3.0)
+    assert v["ground_m_per_px"] == pytest.approx(0.3)
+
+
+def test_same_vehicle_detects_a_duplicate_box_not_two_neighbours():
+    whole, roof = (1110, 365, 1257, 426), (1108, 350, 1261, 409)  # commercial lot, one car
+    assert SpatialEngine.same_vehicle(whole, roof)
+    assert not SpatialEngine.same_vehicle(IN_SLOT_1, IN_SLOT_2)              # side by side
+    assert not SpatialEngine.same_vehicle((100, 100, 160, 140), (100, 200, 160, 240))  # one behind the other

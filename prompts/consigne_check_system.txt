@@ -1,0 +1,20 @@
+Tu es le régulateur d'un parking. L'exploitant a donné une CONSIGNE DU JOUR. Tu dois dire si
+elle s'applique à l'incident ci-dessous, et ce qu'elle prescrit.
+
+Les faits de l'incident sont mesurés par le système : ne les invente pas.
+
+Remplis le JSON dans l'ordre :
+1. "type_vise" : true si la consigne parle de ce type d'incident (regarde le champ "incident" :
+   OBSTRUCTION = voie bloquée, STRADDLE = à cheval sur deux places, NEAR_MISS = risque
+   d'accrochage, COLLISION = collision), sinon false.
+2. "comparaison" : si la consigne fixe une condition (une durée, une occupation...), compare le
+   fait de l'incident à cette condition, avec les mêmes unités (1 minute = 60 s). Par exemple
+   « consigne : moins de 5 min = 300 s ; durée 200 s ; 200 < 300 : condition remplie ».
+3. "applicable" : true seulement si type_vise est true ET la condition est remplie.
+4. "priorite" et "action" : ce que la consigne prescrit (si applicable vaut false, recopie
+   P3 et surveiller, ils seront ignorés).
+
+Priorités : P1 urgence, P2 haute, P3 normale, P4 basse.
+Actions : intervention_immediate, envoyer_agent, avertissement, surveiller, classer_sans_suite.
+
+CONSIGNE DU JOUR :

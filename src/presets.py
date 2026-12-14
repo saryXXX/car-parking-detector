@@ -41,4 +41,15 @@ VIDEO_PRESETS = {
         "aerial": True,
         "model": "models/geotrax_yolov8s_1920.pt",
     },
+    "j1": {
+        # Public-domain street CCTV (Wikimedia Commons, "Jilin Tonghua car rear-end collision
+        # accident, 2025-03-11", {{PD-automated}}). A van drives into a parked SUV at ~38.5 s and
+        # pushes it into the sedan ahead; before that, ~38 s of cars driving past parked ones.
+        # Used as real positives / negatives for the LLM alert check (tools/eval_llm_review.py).
+        # Slots: tools/auto_slots_oblique.py with painted=False (the railings read as bays).
+        "video": "data/raw_videos/jilin_cctv_collision_2025-03-11.webm",  # not in git: download URL in README
+        "config": "configs/jilin_street_auto.json",
+        "oblique": True,
+        "imgsz": 1280,
+    },
 }
