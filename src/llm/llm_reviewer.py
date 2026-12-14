@@ -59,6 +59,7 @@ class SqlQuery(BaseModel):
     sql: str
 
 
+# Reads a system-prompt text file from the project's prompts/ folder.
 def _prompt(name: str) -> str:
     return (PROMPT_DIR / name).read_text(encoding="utf-8")
 
@@ -67,6 +68,7 @@ _client = None
 _client_lock = threading.Lock()
 
 
+# Returns the shared Ollama client, creating it lazily (thread-safe) on first use.
 def client():
     global _client
     with _client_lock:
@@ -80,6 +82,7 @@ def client():
 _status: Tuple[float, bool, str] = (0.0, False, "")
 
 
+# Checks (with caching) that Ollama is reachable and the model is pulled; returns (ok, French message).
 def status(max_age: float = 60.0) -> Tuple[bool, str]:
     """(available, message). Cached for `max_age` s: the dashboard asks on every rerun."""
     global _status
@@ -100,11 +103,13 @@ def status(max_age: float = 60.0) -> Tuple[bool, str]:
     return ok, msg
 
 
+# True when the local LLM is ready to use (shortcut for status()[0]).
 def is_available() -> bool:
     return status()[0]
 
 
 # ------------------------------------------------------------------- G1
+# Builds the JSON description of an event (cars, slots, timing, geometric check, measurements) for the LLM.
 def alert_payload(ev: Dict) -> Dict:
     """What the reviewer and the report writer are told about one event (no images)."""
     cars = ev["track_ids"]
@@ -135,6 +140,7 @@ def alert_payload(ev: Dict) -> Dict:
     return payload
 
 
+# Asks the vision model to confirm or flag a collision/near-miss alert from its keyframes; stores the verdict.
 def review_event(log: EventLog, event_id: int, tile: bool = True) -> Optional[Dict]:
     """G1. Stores and returns the verdict dict, or None (failure recorded in llm_status)."""
     ev = log.event(event_id)
@@ -171,6 +177,7 @@ def review_event(log: EventLog, event_id: int, tile: bool = True) -> Optional[Di
 
 
 # ------------------------------------------------------------------- G2
+# Has the model write a short French Markdown incident report for an event, saves it and returns it.
 def write_report(log: EventLog, event_id: int) -> str:
     """G2. French incident report (Markdown), stored in events.llm_report."""
     ev = log.event(event_id)
@@ -197,6 +204,7 @@ _FORBIDDEN = re.compile(r"\b(insert|update|delete|drop|create|alter|attach|detac
 _TABLE_FUNCS = {"json_each", "json_tree"}
 
 
+# Rejects model SQL unless it is a single SELECT on the allowed tables; returns the cleaned query.
 def validate_sql(sql: str, tables=("runs", "events")) -> str:
     """The model's SQL, accepted only as ONE read query on the known tables. Raises ValueError.
     (It also runs on a read-only connection: this check is the first of two locks.)"""
@@ -216,6 +224,7 @@ def validate_sql(sql: str, tables=("runs", "events")) -> str:
     return s
 
 
+# Runs a query on a read-only DB connection with a time limit; returns (column names, up to `limit` rows).
 def run_readonly(log: EventLog, sql: str, limit: int = SQL_ROW_LIMIT,
                  timeout_s: float = SQL_TIMEOUT_S) -> Tuple[List[str], List[tuple]]:
     con = log.connect_readonly()
@@ -230,6 +239,7 @@ def run_readonly(log: EventLog, sql: str, limit: int = SQL_ROW_LIMIT,
     return cols, rows
 
 
+# Answers a question about the event log: model writes SQL (one retry), we run it, model summarises rows.
 def ask_history(log: EventLog, question: str) -> Dict:
     """G3. {"answer", "sql", "columns", "rows", "error"} -- the model writes the SQL, our code
     checks and runs it read-only, the model answers in French from the rows."""
@@ -281,25 +291,30 @@ def ask_history(log: EventLog, question: str) -> Dict:
 class ReviewWorker:
     """One background thread: alerts are reviewed one at a time, off the video loop."""
 
+    # Keeps the event log and starts a single-thread pool so LLM jobs run one at a time.
     def __init__(self, log: EventLog):
         self.log = log
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-review")
 
+    # Marks the event's review as pending and queues it on the background thread.
     def submit(self, event_id: int) -> None:
         self.log.update_event(event_id, llm_status="pending")
         self._pool.submit(self._run, event_id)
 
+    # Worker job: reviews one event, logging any error instead of killing the thread.
     def _run(self, event_id: int) -> None:
         try:
             review_event(self.log, event_id)
         except Exception as e:  # noqa: BLE001 -- never kill the worker thread
             print(f"[llm] review of event {event_id} failed: {e}")
 
+    # Marks the incident's decision as pending and queues the dispatcher on the same background thread.
     def submit_decision(self, event_id: int) -> None:
         """G4: queue the dispatcher's decision on one incident (same thread: one GPU job at a time)."""
         self.log.update_event(event_id, decision_status="pending")
         self._pool.submit(self._run_decision, event_id)
 
+    # Worker job: runs the dispatcher on one incident, logging any error instead of killing the thread.
     def _run_decision(self, event_id: int) -> None:
         from src.llm.llm_decision import decide_event  # imports this module: imported here
         try:
@@ -307,8 +322,10 @@ class ReviewWorker:
         except Exception as e:  # noqa: BLE001
             print(f"[llm] decision on event {event_id} failed: {e}")
 
+    # Queues, after pending jobs, a request that makes Ollama unload the model and free GPU memory.
     def unload(self) -> None:
         """After the queued reviews, free the GPU memory the model holds."""
+        # Sends an empty generate with keep_alive=0 so Ollama drops the model; errors are ignored.
         def _unload():
             try:
                 client().generate(model=MODEL, prompt="", keep_alive=0)
@@ -321,6 +338,7 @@ _worker: Optional[ReviewWorker] = None
 _worker_lock = threading.Lock()
 
 
+# Returns the process-wide ReviewWorker, recreating it if the event log database changed.
 def get_worker(log: EventLog) -> ReviewWorker:
     """Process-wide worker (Streamlit reruns the script on every click)."""
     global _worker

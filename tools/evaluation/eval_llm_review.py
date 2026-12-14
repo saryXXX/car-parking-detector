@@ -26,6 +26,7 @@ TRUE = ("collision", "near_miss", "false_alarm")
 PRED = ("collision", "near_miss", "false_alarm", "uncertain", "failed")
 
 
+# Reads the hand-label CSV into {event_id: true_label}; exits on an unknown label.
 def load_labels(path):
     with open(path, newline="", encoding="utf-8") as f:
         rows = {int(r["event_id"]): r["true_label"].strip() for r in csv.DictReader(f)}
@@ -35,6 +36,7 @@ def load_labels(path):
     return rows
 
 
+# Tallies (true, predicted) pairs: confusion counts, real alerts confirmed/dismissed, false alarms caught.
 def summarize(pairs):
     """pairs: [(true, pred)]. Counts the two errors that matter."""
     conf = Counter(pairs)
@@ -52,6 +54,7 @@ def summarize(pairs):
     }
 
 
+# Renders the reviewer evaluation summary and confusion matrix as a Markdown report.
 def to_markdown(s, args, seconds, model):
     lines = [
         "# LLM alert review (G1) evaluation", "",
@@ -71,6 +74,7 @@ def to_markdown(s, args, seconds, model):
     return "\n".join(lines) + "\n"
 
 
+# CLI: reviews (or reuses verdicts for) each labelled alert, scores the LLM and writes the report.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default="data/events.db")

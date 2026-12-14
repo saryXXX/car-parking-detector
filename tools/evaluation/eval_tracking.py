@@ -36,6 +36,7 @@ from tools.evaluation.eval_common import (REPORTS_DIR, add_video_args, build_tra
                                resolve_video_args)
 
 
+# Returns the video's native frame width in pixels (to scale ground-truth boxes).
 def native_width(path: str) -> int:
     cap = cv2.VideoCapture(path)
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -43,6 +44,7 @@ def native_width(path: str) -> int:
     return w
 
 
+# Runs the tracker over the video (up to last_frame, -1 = all); returns ({frame: [(id, bbox)]}, fps).
 def run_tracker(cfg: dict, last_frame: int):
     from src.video.video_io import FrameReader
     reader = FrameReader(cfg["video"], keep_full=bool(cfg.get("far_band")))
@@ -62,6 +64,7 @@ def run_tracker(cfg: dict, last_frame: int):
     return pred, idx / max(time.perf_counter() - started, 1e-9)
 
 
+# CLI: exports predicted tracks in MOT format and, with --gt, scores MOTA/IDF1 and writes the report.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_video_args(ap)

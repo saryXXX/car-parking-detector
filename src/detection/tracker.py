@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 
+# Traces each segmentation mask's contour from a device-side crop; returns one polygon per mask.
 def mask_polygons(masks) -> List[np.ndarray]:
     """Same output as Ultralytics' `masks.xy`, without its two big costs.
 
@@ -82,6 +83,7 @@ class VehicleTracker:
         7: "truck"
     }
 
+    # Stores model/tracker settings and the aerial and far-band tiling options; models load lazily.
     def __init__(
         self,
         model_name: str = "yolov8n.pt",
@@ -119,6 +121,7 @@ class VehicleTracker:
         self._tile_model = None
         self._tile_classes: Dict[int, str] = {}
 
+    # Creates the tiled aerial detector and a standalone ByteTrack tuned for low-score top-down cars.
     def _load_aerial(self):
         if self._aerial_detector is None:
             from ultralytics.trackers.byte_tracker import BYTETracker
@@ -137,6 +140,7 @@ class VehicleTracker:
             cfg.fuse_score = False  # IoU*score would sink low-score parked cars below the match gate
             self._byte_tracker = BYTETracker(cfg)
 
+    # Detects cars with the aerial tiled detector and tracks them with ByteTrack; returns track dicts.
     def _track_aerial(self, frame: np.ndarray) -> List[Dict]:
         from ultralytics.engine.results import Boxes
 
@@ -152,6 +156,7 @@ class VehicleTracker:
             for t in tracks
         ]
 
+    # Loads the cached "track" YOLO model on first use and resolves which classes are vehicles.
     def load_model(self):
         """Lazy load of the YOLO model and dynamic vehicle class detection."""
         if self.model is None:
@@ -168,6 +173,7 @@ class VehicleTracker:
             self.active_vehicle_classes = self.vehicle_classes(self.model.names)
             print(f"[INFO] Modele YOLO charge. Classes actives suivies : {self.active_vehicle_classes}")
 
+    # Returns {class id: name} for vehicle labels in a model, or all classes if none match.
     @staticmethod
     def vehicle_classes(names: Dict) -> Dict[int, str]:
         """Class ids of road vehicles in a model's label map (all classes for a custom model
@@ -183,6 +189,7 @@ class VehicleTracker:
         return found or {int(k): str(v) for k, v in names.items()}
 
     # ------------------------------------------------------------------ far-band tiling
+    # Loads the "detect" YOLO model, its vehicle classes and our own ByteTrack for far-band tiling.
     def _load_tiled(self):
         if self._tile_model is None:
             from ultralytics.trackers.byte_tracker import BYTETracker
@@ -199,6 +206,7 @@ class VehicleTracker:
             cfg = IterableSimpleNamespace(**YAML.load(check_yaml(self.tracker_type)))
             self._byte_tracker = BYTETracker(cfg)  # same construction as model.track()
 
+    # Converts one YOLO result to boxes, scores, classes and mask polygons in pipeline pixels.
     @staticmethod
     def _result_arrays(r, offset=(0.0, 0.0), scale: float = 1.0):
         """(boxes xyxy, conf, cls, mask polygons) of one Ultralytics result, mapped to
@@ -216,6 +224,7 @@ class VehicleTracker:
         return (boxes.astype(np.float32), r.boxes.conf.cpu().numpy().astype(np.float32),
                 r.boxes.cls.cpu().numpy().astype(np.float32), masks)
 
+    # Returns top-left corners of overlapping native-resolution tiles that cover the far band.
     def far_tiles(self, full_shape) -> List[Tuple[int, int]]:
         """Top-left corners of the native-resolution tiles covering the far band."""
         H, W = full_shape[:2]
@@ -227,6 +236,7 @@ class VehicleTracker:
         xs = sorted(set(list(range(0, max(1, W - t), step)) + [W - t]))
         return [(x, y) for y in ys for x in xs]
 
+    # Runs YOLO on far-band tiles, drops edge-cut and oversized cars, NMS-merges them in pipeline pixels.
     def _detect_far(self, full: np.ndarray, scale: float, common: Dict):
         """Small cars on native-resolution far-band tiles, in pipeline pixels."""
         import torch
@@ -259,6 +269,7 @@ class VehicleTracker:
         k = torchvision.ops.nms(torch.from_numpy(tb), torch.from_numpy(ts), 0.5).numpy()  # tile overlaps
         return tb[k], ts[k], tc[k], [tm[i] for i in k]
 
+    # Returns a boolean mask of tile boxes that don't overlap any full-frame detection.
     @staticmethod
     def new_far_detections(tb: np.ndarray, fb: np.ndarray) -> np.ndarray:
         """Mask of tile boxes NOT already found by the full-frame pass (IoU > 0.3, or the
@@ -277,6 +288,7 @@ class VehicleTracker:
                   (cy[:, None] >= fb[None, :, 1]) & (cy[:, None] <= fb[None, :, 3]))
         return ~((iou > 0.3) | inside).any(axis=1)
 
+    # Tiles the whole native frame once and returns the (top, bottom) band where tiles add cars, or None.
     def estimate_far_band(self, frame: np.ndarray, full: np.ndarray, min_new: int = 8,
                           pad: float = 0.03) -> Optional[Tuple[float, float]]:
         """Pick the far band for a new camera from one frame: tile the WHOLE native frame and
@@ -300,6 +312,7 @@ class VehicleTracker:
         lo, hi = np.percentile(tb[:, 1], 5) / h, np.percentile(tb[:, 3], 95) / h
         return (round(max(0.0, float(lo) - pad), 3), round(min(1.0, float(hi) + pad), 3))
 
+    # Merges full-frame and new far-band tile detections, tracks them with one ByteTrack, returns tracks.
     def _track_tiled(self, frame: np.ndarray, full: np.ndarray) -> List[Dict]:
         from ultralytics.engine.results import Boxes
 
@@ -331,6 +344,7 @@ class VehicleTracker:
     GHOST_MAX_AGE_S = 0.5     # a track younger than this ...
     GHOST_CONTAINMENT = 0.6   # ... with this share of its box inside an established track is a ghost
 
+    # Returns the fraction of the inner box's area that lies inside the outer box.
     @staticmethod
     def containment(inner: Sequence[float], outer: Sequence[float]) -> float:
         """Share of box `inner` lying inside box `outer`."""
@@ -339,6 +353,7 @@ class VehicleTracker:
         area = max(1e-9, (inner[2] - inner[0]) * (inner[3] - inner[1]))
         return iw * ih / area
 
+    # Ages tracks and drops young tracks mostly contained in an established one (partial-car ghosts).
     def _drop_ghosts(self, tracks: List[Dict]) -> List[Dict]:
         """Hide brand-new tracks sitting inside an established one.
 
@@ -361,10 +376,12 @@ class VehicleTracker:
             self._track_age = {k: v for k, v in ages.items() if k in live}
         return kept
 
+    # Public entry point: tracks vehicles in a frame and filters out ghost tracks.
     def track(self, frame: np.ndarray, full_frame: Optional[np.ndarray] = None) -> List[Dict]:
         """Tracked vehicles in this frame (see _track_raw), without ghost tracks."""
         return self._drop_ghosts(self._track_raw(frame, full_frame))
 
+    # Routes to aerial, far-band tiled, or plain YOLO model.track() tracking; returns vehicle dicts.
     def _track_raw(self, frame: np.ndarray, full_frame: Optional[np.ndarray] = None) -> List[Dict]:
         """
         Runs YOLO + ByteTrack on a single video frame.

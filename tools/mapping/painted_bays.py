@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 
+# Masks bright, unsaturated paint with a top-hat filter and returns LSD line segments (x1, y1, x2, y2).
 def paint_segments(frame: np.ndarray, tophat_px: int = 15, min_contrast: int = 40,
                    max_sat: int = 60) -> np.ndarray:
     """Line segments (x1, y1, x2, y2) of white paint in the frame's own pixels."""
@@ -32,9 +33,11 @@ def paint_segments(frame: np.ndarray, tophat_px: int = 15, min_contrast: int = 4
     return np.zeros((0, 4), np.float32) if lines is None else lines.reshape(-1, 4).astype(np.float32)
 
 
+# Groups indices 0..n-1 into connected components given linked pairs; returns the list of groups.
 def _union_find(n: int, pairs) -> List[List[int]]:
     parent = list(range(n))
 
+    # Returns the root of a's component, halving the path as it walks up.
     def find(a):
         while parent[a] != a:
             parent[a] = parent[parent[a]]
@@ -50,6 +53,7 @@ def _union_find(n: int, pairs) -> List[List[int]]:
     return list(groups.values())
 
 
+# Merges the two edge segments LSD finds for one painted line into a single centre-line segment.
 def merge_twins(seg: np.ndarray, angle_tol_deg: float = 8.0) -> np.ndarray:
     """LSD traces BOTH edges of a painted line: merge parallel segments lying side by side
     closer than 15 % of their length into their centre line."""
@@ -75,6 +79,7 @@ def merge_twins(seg: np.ndarray, angle_tol_deg: float = 8.0) -> np.ndarray:
     return np.array(out, np.float32)
 
 
+# Links parallel, similar-length, side-by-side separators into ladders; returns one ordered rung array per row.
 def ladders(seg: np.ndarray, min_len: float, max_len: float, angle_tol_deg: float = 8.0,
             min_rungs: int = 4, max_skew: float = 1.2) -> List[np.ndarray]:
     """Groups of separator segments (each group = one row of bays), rungs in row order."""
@@ -118,6 +123,7 @@ def ladders(seg: np.ndarray, min_len: float, max_len: float, angle_tol_deg: floa
     return out
 
 
+# Splits a linked rung group into collinear rows by repeated RANSAC line fits over the rung midpoints.
 def straight_rows(mid: np.ndarray, L: np.ndarray, idx: np.ndarray, min_rungs: int,
                   tol: float = 0.2) -> List[np.ndarray]:
     """Split a linked group into rows whose rung midpoints lie on one straight line (a row of
@@ -148,6 +154,7 @@ def straight_rows(mid: np.ndarray, L: np.ndarray, idx: np.ndarray, min_rungs: in
     return [r for r in rows if len(r) >= min_rungs]
 
 
+# Orders a row's rungs along its axis and cuts it wherever a gap exceeds max_gap rung lengths (an aisle).
 def _split_gaps(row: np.ndarray, mid: np.ndarray, L: np.ndarray, max_gap: float = 4.0) -> List[np.ndarray]:
     """Cut the row where a gap is wider than `max_gap` rung lengths (two separate rows can be
     collinear across an aisle)."""
@@ -160,6 +167,7 @@ def _split_gaps(row: np.ndarray, mid: np.ndarray, L: np.ndarray, max_gap: float 
     return np.split(row, cuts + 1)
 
 
+# Turns a ladder into bay quads between consecutive rungs, splitting double gaps (hidden lines) into 2-3 bays.
 def bays_from_ladder(rungs: np.ndarray, max_split: int = 3, spacing_cv: float = 0.45) -> List[np.ndarray]:
     """Quads between consecutive rungs. Rung endpoints are put in a common order first."""
     if len(rungs) < 2:
@@ -193,11 +201,13 @@ def bays_from_ladder(rungs: np.ndarray, max_split: int = 3, spacing_cv: float = 
     return out
 
 
+# Returns every painted bay quad in the frame as one flat list (painted_rows flattened).
 def painted_bays(frame: np.ndarray, out_width: int = 1280, **kw) -> List[np.ndarray]:
     """Bay quads in `out_width` pixel coordinates (the pipeline frame), all rows together."""
     return [b for row in painted_rows(frame, out_width, **kw) for b in row]
 
 
+# Full pipeline: paint segments -> ladders -> bay quads on asphalt, returned per row in out_width coordinates.
 def painted_rows(frame: np.ndarray, out_width: int = 1280, min_len_frac: float = 0.006,
                  max_len_frac: float = 0.08, region: Optional[np.ndarray] = None,
                  max_skew: float = 1.2) -> List[List[np.ndarray]]:
@@ -224,6 +234,7 @@ def painted_rows(frame: np.ndarray, out_width: int = 1280, min_len_frac: float =
     return rows
 
 
+# Returns a keep flag per row: True if enough distinct car tracks came close to its bays.
 def rows_near_cars(rows: List[List[np.ndarray]], car_points: np.ndarray, car_ids: np.ndarray,
                    min_cars: int = 3, reach: float = 1.0) -> List[bool]:
     """Keep a row only where cars were seen: at least `min_cars` different tracks put a ground
@@ -245,6 +256,7 @@ def rows_near_cars(rows: List[List[np.ndarray]], car_points: np.ndarray, car_ids
     return keep
 
 
+# True if the median brightness inside the row's bays is dark enough to be asphalt (not a roof or pavement).
 def on_asphalt(gray: np.ndarray, row: List[np.ndarray], max_median: int = 165) -> bool:
     """A row of bays lies on asphalt (dark grey), not on a light roof or a pavement: the
     median brightness of its bays (paint and parked cars included) stays low."""

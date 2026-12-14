@@ -74,28 +74,34 @@ class ConsigneCheck(BaseModel):
 
 
 # ------------------------------------------------------------------ rulebook
+# Returns the rulebook text: the operator's edited copy if one exists, else the default prompt file.
 def load_policy() -> str:
     return (POLICY_PATH if POLICY_PATH.exists() else DEFAULT_POLICY).read_text(encoding="utf-8")
 
 
+# Writes the operator's edited rulebook to data/parking_policy.md, creating the folder if needed.
 def save_policy(text: str) -> None:
     POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
     POLICY_PATH.write_text(text, encoding="utf-8")
 
 
+# Deletes the operator's edited rulebook so the default one applies again.
 def reset_policy() -> None:
     POLICY_PATH.unlink(missing_ok=True)
 
 
+# Returns today's instruction (consigne du jour), or "" when none is saved.
 def load_consigne() -> str:
     return CONSIGNE_PATH.read_text(encoding="utf-8").strip() if CONSIGNE_PATH.exists() else ""
 
 
+# Saves today's instruction (stripped) to data/parking_consigne.txt, creating the folder if needed.
 def save_consigne(text: str) -> None:
     CONSIGNE_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONSIGNE_PATH.write_text(text.strip(), encoding="utf-8")
 
 
+# Lists the rule ids found in the rulebook (R1, R2, ...) plus AUTRE, and CONSIGNE if an instruction is set.
 def rule_ids(policy: str, consigne: str = "") -> List[str]:
     """Rule identifiers the rulebook defines (**R1 ·, **R2 ·, ...), AUTRE, and CONSIGNE when
     there is an instruction of the day."""
@@ -106,6 +112,7 @@ def rule_ids(policy: str, consigne: str = "") -> List[str]:
 _OUTCOME = re.compile(r"→\s*`(P[1-4])`\s*,\s*`([a-z_]+)`")
 
 
+# Parses the rulebook into each rule's prescribed (priority, action), normal and repeat-offence.
 def rule_outcomes(policy: str) -> Dict[str, Dict]:
     """What each rule of the rulebook prescribes, read from its text:
     {"R7": {"base": ("P3", "avertissement"), "recidive": ("P2", "avertissement")}, ...}.
@@ -130,6 +137,7 @@ def rule_outcomes(policy: str) -> Dict[str, Dict]:
     return out
 
 
+# Builds the Decision JSON schema with the "regle" field restricted to the rulebook's rule ids.
 def decision_schema(policy: str, consigne: str = "") -> Dict:
     """JSON schema for Ollama's structured output: the rule must be one the rulebook defines."""
     schema = Decision.model_json_schema()
@@ -138,6 +146,7 @@ def decision_schema(policy: str, consigne: str = "") -> Dict:
 
 
 # --------------------------------------------------------------------- facts
+# Returns the number of slots in a run's slot config file, or None if it can't be read or is empty.
 def _slot_total(config_path: str) -> Optional[int]:
     try:
         data = json.loads(Path(config_path).read_text(encoding="utf-8"))
@@ -147,6 +156,7 @@ def _slot_total(config_path: str) -> Optional[int]:
     return len(slots) if slots else None
 
 
+# Gathers the measured facts sent to the dispatcher: duration, cars, slots, prior incidents, occupancy.
 def decision_facts(log: EventLog, ev: Dict) -> Dict:
     """What the dispatcher is told: measured by the application, never by the LLM. Only the
     past of the run is used (earlier incidents, occupancy at the start), as it would be live."""
@@ -188,6 +198,7 @@ def decision_facts(log: EventLog, ev: Dict) -> Dict:
 
 
 # ------------------------------------------------------------------ decision
+# Overrides the model's answer when it contradicts the cited rule's outcome, or dismisses a collision.
 def apply_guardrail(incident: str, decision: Dict, policy: Optional[str] = None) -> Optional[str]:
     """Checks the application makes on the model's decision, in place. Returns what was changed.
       1. coherence: the priority and action must be the ones the cited rule prescribes (its
@@ -211,6 +222,7 @@ def apply_guardrail(incident: str, decision: Dict, policy: Optional[str] = None)
     return " ; ".join(notes) or None
 
 
+# Sends one incident's facts to the local Ollama model with a JSON schema; returns the raw reply text.
 def _chat(system: str, facts: Dict, schema: Dict) -> str:
     resp = client().chat(
         model=MODEL,
@@ -221,6 +233,7 @@ def _chat(system: str, facts: Dict, schema: Dict) -> str:
     return resp.message.content
 
 
+# Asks the model, in a separate call, whether today's instruction covers this incident and what it prescribes.
 def check_consigne(facts: Dict, consigne: str) -> ConsigneCheck:
     """Step 1, only when there is an instruction of the day: does it cover this incident?
     A separate, focused call: with the rulebook and the instruction in one prompt the 4B model
@@ -229,6 +242,7 @@ def check_consigne(facts: Dict, consigne: str) -> ConsigneCheck:
         _chat(_prompt("consigne_check_system.txt") + consigne, facts, ConsigneCheck.model_json_schema()))
 
 
+# Gets the model's raw decision: from today's instruction if it applies, else from the rulebook.
 def ask_model(facts: Dict, policy: str, consigne: str = "") -> Decision:
     """The model's decision (before the application's checks). Raises on connection or
     validation errors. With an instruction of the day that covers the incident, the decision
@@ -246,6 +260,7 @@ def ask_model(facts: Dict, policy: str, consigne: str = "") -> Decision:
     return decision
 
 
+# Decides one incident end to end (facts, model, guardrails) and saves it to the event log; None on failure.
 def decide_event(log: EventLog, event_id: int, policy: Optional[str] = None,
                  consigne: Optional[str] = None) -> Optional[Dict]:
     """G4. Decide one incident and store the decision. Returns it, or None on failure
@@ -276,6 +291,7 @@ def decide_event(log: EventLog, event_id: int, policy: Optional[str] = None,
     return {**d, "garde_fou": guard, "faits": facts, "brut": raw}
 
 
+# Stores the operator's own priority/action for an incident in place of the LLM's (decision_by='operateur').
 def override(log: EventLog, event_id: int, priority: str, action: str, reason: str = "") -> None:
     """The operator replaces the decision. The LLM's rule is kept for the record."""
     if priority not in PRIORITIES or action not in ACTIONS:
@@ -285,6 +301,7 @@ def override(log: EventLog, event_id: int, priority: str, action: str, reason: s
                      decision_guard=None)
 
 
+# Formats an event's decision status as the short badge text shown in the dashboard's 'Décision' column.
 def decision_badge(row: Optional[Dict]) -> str:
     """Text of the board's 'Décision' column."""
     if not row:

@@ -25,6 +25,7 @@ from src.detection.aerial_detector import AerialVehicleDetector  # noqa: E402
 from src.detection.motion_compensator import CameraMotionCompensator  # noqa: E402
 
 
+# Warps boxes detected in frame k back into frame-0 coordinates (axis-aligned hull of the warped corners).
 def to_frame0(boxes: np.ndarray, H_0_to_k: np.ndarray) -> np.ndarray:
     """Map boxes seen in frame k back into frame-0 coordinates (slots are stored in frame 0,
     and the app's GMC warps them forward from there)."""
@@ -36,6 +37,7 @@ def to_frame0(boxes: np.ndarray, H_0_to_k: np.ndarray) -> np.ndarray:
     return np.concatenate([warped.min(1), warped.max(1)], 1)
 
 
+# Returns the pairwise IoU matrix between two sets of xyxy boxes.
 def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     x1 = np.maximum(a[:, None, 0], b[None, :, 0]); y1 = np.maximum(a[:, None, 1], b[None, :, 1])
     x2 = np.minimum(a[:, None, 2], b[None, :, 2]); y2 = np.minimum(a[:, None, 3], b[None, :, 3])
@@ -44,6 +46,7 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return inter / (area(a)[:, None] + area(b)[None, :] - inter + 1e-9)
 
 
+# Clusters boxes across sampled frames by IoU and returns the median box of cars seen often enough (parked).
 def persistent_boxes(per_frame: list[np.ndarray], min_ratio: float, iou_thr: float = 0.4) -> np.ndarray:
     """Greedy clustering of boxes across frames; keep clusters present in >= min_ratio of frames."""
     clusters: list[list[np.ndarray]] = []
@@ -63,6 +66,7 @@ def persistent_boxes(per_frame: list[np.ndarray], min_ratio: float, iou_thr: flo
     return np.array([np.median(c, axis=0) for c in clusters if len(c) >= need])
 
 
+# Splits parked-car boxes into vertical columns wherever the x-centre jumps by more than a car-width fraction.
 def group_columns(boxes: np.ndarray, gap_frac: float = 0.45) -> list[np.ndarray]:
     """Split boxes into vertical columns by x-centre (cars parked side by side, stacked in y)."""
     cx = (boxes[:, 0] + boxes[:, 2]) / 2
@@ -77,6 +81,7 @@ def group_columns(boxes: np.ndarray, gap_frac: float = 0.45) -> list[np.ndarray]
     return cols
 
 
+# Keeps only boxes whose area is within 0.45-1.9x the median car area.
 def drop_outliers(boxes: np.ndarray) -> np.ndarray:
     """Remove boxes whose area is far from a typical car (trees, buses, merged detections)."""
     area = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
@@ -84,12 +89,14 @@ def drop_outliers(boxes: np.ndarray) -> np.ndarray:
     return boxes[(area > 0.45 * med) & (area < 1.9 * med)]
 
 
+# Returns a boolean mask of green, saturated pixels (grass and trees) from an HSV threshold.
 def vegetation_mask(img: np.ndarray) -> np.ndarray:
     """Grass / trees: green hue with real saturation (asphalt and cars are grey-ish)."""
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     return (hsv[..., 0] >= 22) & (hsv[..., 0] <= 90) & (hsv[..., 1] > 50) & (hsv[..., 2] > 40)
 
 
+# Checks whether the gap between two cars of a column contains a grass row, i.e. an island not a bay.
 def gap_crosses_vegetation(veg: np.ndarray, x1: float, x2: float, ya: float, yb: float,
                            band_frac: float = 0.25) -> bool:
     """True if any horizontal band between two cars of a column is mostly grass (an island)."""
@@ -102,6 +109,7 @@ def gap_crosses_vegetation(veg: np.ndarray, x1: float, x2: float, ya: float, yb:
     return bool((rows > band_frac).any())
 
 
+# Sorts a column's cars and inserts empty slots into small pitch-sized gaps; returns (box, occupied) pairs.
 def fill_column(col: np.ndarray, all_boxes: np.ndarray, pitch: float, max_fill: int = 3,
                 min_slots: int = 4, veg: np.ndarray | None = None) -> list[tuple[np.ndarray, bool]]:
     """Return [(box, occupied)] for a column, inserting empty slots into small regular gaps.
@@ -132,6 +140,7 @@ def fill_column(col: np.ndarray, all_boxes: np.ndarray, pitch: float, max_fill: 
     return out
 
 
+# Detects parked cars over sampled frames, infers empty bays, writes the slot config + preview, returns a summary.
 def build(video: str, out: str, model: str = "yolov8n.pt", samples: int = 12, min_ratio: float = 0.5,
           width: int = 1280, max_dwell: int = 60, progress=None) -> dict:
     """Build the slot map; returns a summary dict. progress(done_frames, total_frames) is
@@ -200,6 +209,7 @@ def build(video: str, out: str, model: str = "yolov8n.pt", samples: int = 12, mi
             "preview": str(prev_path)}
 
 
+# CLI entry point: parses arguments and runs build() for a top-down video.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)

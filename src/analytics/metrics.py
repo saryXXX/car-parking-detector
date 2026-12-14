@@ -29,6 +29,7 @@ Box = Tuple[float, float, float, float]  # x1, y1, x2, y2
 
 # --------------------------------------------------------------------------- occupancy
 
+# Scores slot occupancy predictions against ground truth: confusion counts, accuracy, P/R/F1.
 def binary_metrics(y_true: Sequence[int], y_pred: Sequence[int]) -> Dict[str, float]:
     """Confusion counts plus accuracy / precision / recall / F1, with "occupied" = positive."""
     t = np.asarray(y_true, dtype=bool)
@@ -46,6 +47,7 @@ def binary_metrics(y_true: Sequence[int], y_pred: Sequence[int]) -> Dict[str, fl
             "precision": precision, "recall": recall, "f1": f1}
 
 
+# Compares per-frame occupied-slot counts to ground truth; returns mean/max absolute error and bias.
 def count_errors(gt_counts: Sequence[int], pred_counts: Sequence[int]) -> Dict[str, float]:
     """Error on the number the dashboard shows: occupied slots per frame."""
     g = np.asarray(gt_counts, dtype=float)
@@ -58,6 +60,7 @@ def count_errors(gt_counts: Sequence[int], pred_counts: Sequence[int]) -> Dict[s
 
 # --------------------------------------------------------------------------- tracking
 
+# Computes the intersection-over-union of every box in one list against every box in another.
 def iou_matrix(a: Sequence[Box], b: Sequence[Box]) -> np.ndarray:
     """Pairwise IoU between two lists of x1y1x2y2 boxes, shape (len(a), len(b))."""
     if not len(a) or not len(b):
@@ -77,6 +80,7 @@ def iou_matrix(a: Sequence[Box], b: Sequence[Box]) -> np.ndarray:
 Tracks = Dict[int, List[Tuple[int, Box]]]
 
 
+# Evaluates tracker output against GT tracks; returns MOTA, MOTP, IDF1, ID switches and P/R.
 def mot_metrics(gt: Tracks, pred: Tracks, iou_threshold: float = 0.5,
                 frames: Optional[Iterable[int]] = None) -> Dict[str, float]:
     """CLEAR-MOT + IDF1 over `frames` (default: every frame present in gt or pred)."""
@@ -164,6 +168,7 @@ def mot_metrics(gt: Tracks, pred: Tracks, iou_threshold: float = 0.5,
 
 # --------------------------------------------------------------------------- MOT files
 
+# Loads a MOTChallenge text file into per-frame lists of (track id, corner box), skipping ignore rows.
 def read_mot(path: str, scale: float = 1.0) -> Tracks:
     """Read a MOTChallenge file (frame,id,x,y,w,h,conf,...; frame is 1-based) into
     {0-based frame: [(id, x1y1x2y2)]}. Rows with conf == 0 are "ignore" rows in MOT GT
@@ -182,6 +187,7 @@ def read_mot(path: str, scale: float = 1.0) -> Tracks:
     return dict(out)
 
 
+# Saves per-frame tracks as a MOTChallenge text file that CVAT and TrackEval can read.
 def write_mot(path: str, tracks: Tracks, scale: float = 1.0) -> None:
     """Inverse of read_mot. Writes conf=1 and -1 for the 3D columns (MOT 1.1, what CVAT imports)."""
     with open(path, "w", encoding="utf-8", newline="") as f:

@@ -29,6 +29,7 @@ from src.detection.tracker import VehicleTracker  # noqa: E402
 W, H = 1280, 720
 
 
+# Rasterises a car's mask and returns the convex hull of its bottom band (where wheels meet the bay), or None.
 def ground_band_polygon(mask_xy: np.ndarray, band_frac: float) -> np.ndarray | None:
     """Convex hull of the lowest `band_frac` of the mask in every column (frame coords)."""
     pts = np.asarray(mask_xy, dtype=np.float32)
@@ -53,11 +54,13 @@ def ground_band_polygon(mask_xy: np.ndarray, band_frac: float) -> np.ndarray | N
     return hull.astype(np.float32) if len(hull) >= 3 else None
 
 
+# Maps a polygon seen in frame k back into frame-0 coordinates with the inverse camera homography.
 def to_frame0(poly: np.ndarray, H_0_to_k: np.ndarray) -> np.ndarray:
     Hinv = np.linalg.inv(H_0_to_k.astype(np.float64))
     return cv2.perspectiveTransform(poly.reshape(-1, 1, 2).astype(np.float64), Hinv).reshape(-1, 2)
 
 
+# Returns how much two convex polygons overlap, as intersection area over the smaller polygon's area.
 def poly_overlap(a: np.ndarray, b: np.ndarray) -> float:
     """Intersection area / area of the smaller polygon."""
     inter, _ = cv2.intersectConvexConvex(a.astype(np.float32), b.astype(np.float32))
@@ -65,6 +68,7 @@ def poly_overlap(a: np.ndarray, b: np.ndarray) -> float:
     return inter / small if small > 0 else 0.0
 
 
+# Flags each observation of a track whose ground point barely moved (camera-compensated) over the last frames.
 def still_flags(o: list, lag: int, tol_frac: float, min_lag: int = 5, smooth: int = 9) -> np.ndarray:
     """Per observation: did the car's ground point stay put over the last ~`lag` frames?
 
@@ -96,6 +100,7 @@ def still_flags(o: list, lag: int, tol_frac: float, min_lag: int = 5, smooth: in
     return np.nan_to_num(med, nan=np.inf) < tol_frac
 
 
+# Returns (start, end) indices of the longest run of True flags, i.e. the longest parked stretch.
 def longest_run(flags: np.ndarray) -> tuple[int, int]:
     best, start = (0, 0), None
     for k, f in enumerate(list(flags) + [False]):
@@ -108,6 +113,7 @@ def longest_run(flags: np.ndarray) -> tuple[int, int]:
     return best
 
 
+# Removes new slots much larger than their nearest neighbours (roofs, buses mistaken for parked cars).
 def drop_oversized(polys: list, others: list, k: int = 8, max_ratio: float = 2.5) -> list:
     """Drop slots far bigger than the slots around them (sqrt of area > max_ratio x the median
     of the k nearest): a roof structure or a bus taken for a parked car."""
@@ -126,11 +132,13 @@ def drop_oversized(polys: list, others: list, k: int = 8, max_ratio: float = 2.5
     return out
 
 
+# Averages undirected angles (modulo pi) via doubled-angle sin/cos, used for row direction.
 def _axial_mean(angles: np.ndarray) -> float:
     """Mean of undirected directions (radians, modulo pi)."""
     return 0.5 * np.arctan2(np.sin(2 * angles).mean(), np.cos(2 * angles).mean())
 
 
+# Finds evenly spaced gaps between slots of the same row and returns new empty-bay polygons for them.
 def fill_row_gaps(polys: list, max_fill: int = 4, cone_deg: float = 12.0, k_dir: int = 4,
                   snap: float = 0.3, skip=None) -> list:
     """Empty bays between parked cars of the same row.
@@ -197,6 +205,7 @@ def fill_row_gaps(polys: list, max_fill: int = 4, cone_deg: float = 12.0, k_dir:
     return new
 
 
+# Tracks the video, turns still cars, painted bays and row gaps into slots, writes config + preview, returns stats.
 def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-seg.pt",
           conf: float = 0.25, min_still: int = 15, min_height: float | None = None, band: float = 0.3,
           max_dwell: int = 15, imgsz: int = 1280, far_band="auto", stride: int = 1,
@@ -332,6 +341,7 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
         from tools.mapping.auto_slots_from_detections import vegetation_mask
         veg = vegetation_mask(frame0)
 
+        # True if a point is outside the frame or on vegetation, so no empty bay is added there.
         def on_grass(pt):
             x, y = int(round(pt[0])), int(round(pt[1]))
             return not (0 <= x < W and 0 <= y < H) or bool(veg[y, x])
@@ -379,6 +389,7 @@ def build(video: str, out: str, base: str | None = None, model: str = "yolov8n-s
             "frames": idx, "far_band": far_band, "preview": str(prev_path)}
 
 
+# CLI entry point: parses arguments (incl. far band) and runs build() for an oblique-camera video.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)

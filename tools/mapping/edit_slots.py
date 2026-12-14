@@ -39,17 +39,20 @@ from tools.evaluation.eval_common import VIDEO_PRESETS  # noqa: E402
 EXISTING, NEW, CORNER = (255, 255, 0), (255, 0, 255), (0, 140, 255)  # BGR: cyan, magenta, orange
 
 
+# Converts points clicked in the current frame back to frame-0 coordinates using the inverse GMC homography.
 def to_frame0(points, H):
     """Points clicked in a frame -> frame-0 coordinates (H maps frame 0 -> that frame)."""
     pts = np.asarray(points, np.float64).reshape(-1, 1, 2)
     return cv2.perspectiveTransform(pts, np.linalg.inv(np.asarray(H, np.float64))).reshape(-1, 2)
 
 
+# Projects a frame-0 slot polygon into the current frame with the GMC homography.
 def to_frame(polygon, H):
     pts = np.asarray(polygon, np.float64).reshape(-1, 1, 2)
     return cv2.perspectiveTransform(pts, np.asarray(H, np.float64)).reshape(-1, 2)
 
 
+# Builds a new manual slot dict (fresh id, next Slot_M name, rounded frame-0 polygon).
 def new_slot(slots, polygon0, max_dwell):
     """Next free id (never reuses a deleted one) and a name in the M (manual) series."""
     next_id = max((s["id"] for s in slots), default=0) + 1
@@ -58,6 +61,7 @@ def new_slot(slots, polygon0, max_dwell):
             "polygon": [[int(round(x)), int(round(y))] for x, y in polygon0], "max_dwell_minutes": max_dwell}
 
 
+# Reads the whole video into JPEG buffers and computes each frame's GMC homography; returns (frames, Hs).
 def load_frames(video):
     """Every frame (JPEG in memory, pipeline size) + the GMC homography frame 0 -> frame."""
     cap = cv2.VideoCapture(video)
@@ -81,6 +85,7 @@ def load_frames(video):
 
 
 class SlotEditor:
+    # Loads the slot config (dict or flat list) and sets up the editor state: frame index, corners, undo history.
     def __init__(self, config_path, frames, Hs, max_dwell=15):
         self.config_path = Path(config_path)
         raw = json.loads(self.config_path.read_text(encoding="utf-8"))
@@ -97,6 +102,7 @@ class SlotEditor:
         self.window = "Slot editor -- 4 clicks = new slot, right click = delete, Z = undo, S = save"
 
     # ---------------------------------------------------------------- events
+    # Left clicks collect 4 corners into a new slot; a right click deletes the topmost slot under the cursor.
     def on_mouse(self, event, x, y, flags, param):
         H = self.Hs[self.idx]
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -118,11 +124,13 @@ class SlotEditor:
                     self.dirty = True
                     break
 
+    # Jumps to the frame chosen on the slider and drops any half-clicked corners.
     def on_trackbar(self, value):
         if value != self.idx:
             self.idx = value
             self.corners = []  # corners belong to one frame
 
+    # Undoes the last corner, or else the last slot addition/deletion.
     def undo(self):
         if self.corners:
             self.corners.pop()
@@ -137,6 +145,7 @@ class SlotEditor:
             self.dirty = bool(self.history)
 
     # ---------------------------------------------------------------- drawing
+    # Renders the current frame with slot outlines and ids, pending corners and a status bar; returns the image.
     def draw(self):
         img = cv2.imdecode(self.frames[self.idx], cv2.IMREAD_COLOR)
         H = self.Hs[self.idx]
@@ -166,6 +175,7 @@ class SlotEditor:
         return img
 
     # ---------------------------------------------------------------- io
+    # Writes a .backup.json copy of the old config, then saves the edited slots in its original layout.
     def save(self):
         backup = self.config_path.with_suffix(".backup.json")
         shutil.copyfile(self.config_path, backup)
@@ -173,6 +183,7 @@ class SlotEditor:
         self.config_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"[OK] saved {len(self.slots)} slots to {self.config_path} (previous version: {backup})")
 
+    # Main OpenCV window loop: handles keys for frame stepping, undo, save and quit until the editor closes.
     def run(self):
         cv2.namedWindow(self.window, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.window, 1280, 720)
@@ -211,6 +222,7 @@ class SlotEditor:
         cv2.destroyAllWindows()
 
 
+# CLI entry point: resolves the video/config (or preset), loads frames and opens the slot editor.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--preset", choices=sorted(VIDEO_PRESETS), help="Bundled video (src/video/presets.py)")

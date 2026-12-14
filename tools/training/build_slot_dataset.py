@@ -45,12 +45,14 @@ import numpy as np
 CROP_SIZE = (128, 256)  # (width, height) after perspective rectification
 
 
+# Writes one slot crop as a JPEG into <out>/<split>/<label>/<stem>.jpg, creating folders as needed.
 def save_crop(img, out_dir: Path, label: str, split: str, stem: str):
     d = out_dir / split / label
     d.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(d / f"{stem}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
 
+# Returns "test", "val" or "train" for a group name, so splits never share a lot/camera.
 def assign_split(group: str, val_groups: set, test_groups: set) -> str:
     if group in test_groups:
         return "test"
@@ -63,6 +65,7 @@ def assign_split(group: str, val_groups: set, test_groups: set) -> str:
 # Mode 1: raw PKLot XML (frame + per-slot rotated rect + occupied flag)
 # ---------------------------------------------------------------------------
 
+# Converts a PKLot rotated rect (centre, size, angle) into its 4 corner points.
 def rotated_rect_to_quad(center, size, angle_deg):
     (cx, cy), (w, h) = center, size
     rect = ((cx, cy), (w, h), angle_deg)
@@ -70,6 +73,7 @@ def rotated_rect_to_quad(center, size, angle_deg):
     return box.astype(np.float32)
 
 
+# Orders a quad's corners by angle and perspective-warps that region to a fixed 128x256 crop.
 def warp_quad(img, quad: np.ndarray) -> np.ndarray:
     dst = np.array(
         [[0, 0], [CROP_SIZE[0] - 1, 0], [CROP_SIZE[0] - 1, CROP_SIZE[1] - 1], [0, CROP_SIZE[1] - 1]],
@@ -83,6 +87,7 @@ def warp_quad(img, quad: np.ndarray) -> np.ndarray:
     return cv2.warpPerspective(img, M, CROP_SIZE)
 
 
+# Crops every labelled space from raw PKLot images + XML into the dataset; returns (split, label) counts.
 def build_from_pklot_xml(root: Path, out_dir: Path, val_groups: set, test_groups: set, limit_per_class: int):
     counts = Counter()
     xml_files = sorted(root.rglob("*.xml"))
@@ -132,6 +137,7 @@ def build_from_pklot_xml(root: Path, out_dir: Path, val_groups: set, test_groups
 # Mode 2: already-cropped Occupied/Empty folders (PKLot-on-Roboflow, CNRPark-EXT)
 # ---------------------------------------------------------------------------
 
+# Resizes pre-cropped Occupied/Empty folder images into the dataset; returns (split, label) counts.
 def build_from_cropped_folders(root: Path, out_dir: Path, val_groups: set, test_groups: set, limit_per_class: int):
     counts = Counter()
     for label_dir in root.rglob("*"):
@@ -166,6 +172,7 @@ def build_from_cropped_folders(root: Path, out_dir: Path, val_groups: set, test_
 # Mode 3: your own video + slot polygons + hand-labelled CSV
 # ---------------------------------------------------------------------------
 
+# Warps each hand-labelled (frame, slot) polygon from our own video into a crop; returns (split, label) counts.
 def build_from_video(video: Path, config: Path, labels: Path, group: str, out_dir: Path,
                       val_groups: set, test_groups: set):
     import json
@@ -206,6 +213,7 @@ def build_from_video(video: Path, config: Path, labels: Path, group: str, out_di
     return counts
 
 
+# Prints occupied/empty crop counts per split and the overall total.
 def print_report(counts: Counter):
     print("\nClass counts per split:")
     splits = sorted({s for s, _ in counts})
@@ -217,6 +225,7 @@ def print_report(counts: Counter):
     print(f"  TOTAL  {total}")
 
 
+# CLI entry point: picks the source mode (PKLot XML, cropped folders or video) and builds the dataset.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=["pklot", "pklot-folders", "video"], required=True)

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.evaluation.eval_common import NullVisualizer, add_video_args, build_engine, build_tracker, describe, resolve_video_args  # noqa: E402
 
 
+# CLI: runs the pipeline headless on a video and records its events (and optional LLM reviews) to the DB.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_video_args(ap)

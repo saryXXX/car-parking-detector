@@ -16,6 +16,7 @@ LABELS = {
 }
 
 
+# Formats a video timestamp in seconds as a short clock string for the incident table.
 def fmt_clock(t: float) -> str:
     """Video time as mm:ss.s (hh:mm:ss past one hour)."""
     t = max(0.0, t)
@@ -27,12 +28,14 @@ def fmt_clock(t: float) -> str:
 
 
 class IncidentLog:
+    # Starts an empty incident list; alerts reappearing within gap_s seconds merge into one incident.
     def __init__(self, gap_s: float = 1.0):
         self.gap_s = gap_s
         self.incidents: List[Dict] = []
         self._open: Dict[Tuple, Dict] = {}  # key -> incident still (or recently) active
         self.version = 0                     # bumps whenever the table would change
 
+    # Collects this frame's collision, bad-parking and lane-block alerts keyed by type and car ids.
     @staticmethod
     def _current(rec: Dict) -> Dict[Tuple, Tuple[str, List[int], List[int], float]]:
         """key -> (type, car ids, slot ids, seconds it has already lasted) for one frame.
@@ -50,6 +53,7 @@ class IncidentLog:
                                                       float(o.get("duration", 0.0)))
         return cur
 
+    # Opens new incidents, extends or reactivates ongoing ones, and closes those gone past the gap.
     def update(self, rec: Dict, t: float) -> None:
         """Feed one frame's record at video time t (seconds)."""
         seen = self._current(rec)
@@ -77,15 +81,18 @@ class IncidentLog:
             if t - inc["end"] > self.gap_s:
                 del self._open[key]
 
+    # Returns how many incidents of each alert type have been logged so far.
     def counts(self) -> Dict[str, int]:
         out = {k: 0 for k in LABELS}
         for inc in self.incidents:
             out[inc["type"]] += 1
         return out
 
+    # Returns the number of incidents still in progress at the current frame.
     def active_count(self) -> int:
         return sum(inc["active"] for inc in self.incidents)
 
+    # Builds the French-labelled incident table rows for the dashboard, newest first.
     def rows(self, limit: Optional[int] = None) -> List[Dict]:
         """Table rows, newest first."""
         incs = self.incidents[::-1][:limit] if limit else self.incidents[::-1]

@@ -21,11 +21,13 @@ import numpy as np
 PIPELINE_SIZE = (1280, 720)
 
 
+# Resizes frames wider than 1280 px to 1280x720; smaller frames are returned unchanged.
 def fit_pipeline(frame: np.ndarray) -> np.ndarray:
     """The pipeline's input size rule: frames wider than 1280 px are resized to 1280x720."""
     return cv2.resize(frame, PIPELINE_SIZE) if frame.shape[1] > PIPELINE_SIZE[0] else frame
 
 
+# Seeks to frame `index` of a video and returns it at original size, or None if unreadable.
 def read_frame_at(path: str, index: int) -> Optional[np.ndarray]:
     cap = cv2.VideoCapture(path)
     cap.set(cv2.CAP_PROP_POS_FRAMES, index)
@@ -39,6 +41,7 @@ class FrameReader:
 
     _END = object()
 
+    # Opens the video, reads fps/frame count, and starts the background decode thread.
     def __init__(self, path: str, prefetch: int = 8, keep_full: bool = False):
         """keep_full: also keep each original (un-resized) frame, exposed as `last_full`
         after read() -- needed by the tracker's far-band tiling."""
@@ -52,9 +55,11 @@ class FrameReader:
         self._thread = threading.Thread(target=self._run, daemon=True, name="frame-reader")
         self._thread.start()
 
+    # Returns whether the underlying cv2.VideoCapture opened successfully.
     def isOpened(self) -> bool:
         return self.cap.isOpened()
 
+    # Pushes an item onto the prefetch queue, retrying until it fits; returns False if stopped.
     def _put(self, item) -> bool:
         while not self._stop.is_set():
             try:
@@ -64,6 +69,7 @@ class FrameReader:
                 continue
         return False
 
+    # Worker thread: decodes and resizes frames into the queue, then queues the end marker.
     def _run(self):
         try:
             while not self._stop.is_set():
@@ -76,6 +82,7 @@ class FrameReader:
         finally:
             self._put(self._END)
 
+    # Returns the next (ok, resized frame, position_ms) and keeps the original as last_full.
     def read(self) -> Tuple[bool, Optional[np.ndarray], float]:
         item = self._q.get()
         if item is self._END:
@@ -84,13 +91,16 @@ class FrameReader:
         self.last_full = item[2]
         return True, item[0], item[1]
 
+    # Stops the worker thread and releases the video capture.
     def release(self):
         self._stop.set()
         self._thread.join(timeout=2.0)
         self.cap.release()
 
+    # Context-manager entry: returns the reader itself.
     def __enter__(self):
         return self
 
+    # Context-manager exit: releases the reader.
     def __exit__(self, *exc):
         self.release()

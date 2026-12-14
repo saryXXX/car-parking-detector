@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 
+# Returns the point near the bottom of a car's box where it touches the ground (its slot's centre).
 def ground_point(bbox: Sequence[float]) -> np.ndarray:
     """Centre of the ground band of a car seen at an angle (the part an auto slot covers)."""
     x1, y1, x2, y2 = bbox
@@ -27,6 +28,7 @@ def ground_point(bbox: Sequence[float]) -> np.ndarray:
 
 
 class SlotAnchor:
+    # Stores the anchor slot centres, matching/RANSAC thresholds, and an identity correction matrix.
     def __init__(self, anchor_slots: List[Dict], min_pairs: int = 12, ransac_px: float = 4.0,
                  radius_frac: float = 0.5, max_shift_frac: float = 0.15):
         self.points = np.array([np.asarray(s["polygon"], np.float64).reshape(-1, 2).mean(0)
@@ -38,6 +40,7 @@ class SlotAnchor:
         self.C = np.eye(3)
         self.last_inliers = 0
 
+    # Matches anchor slots to detected cars, refits the affine correction, returns corrected homography.
     def update(self, H: np.ndarray, tracked: List[Dict], frame_size=(1280, 720)) -> np.ndarray:
         """Refined homography frame0 -> current frame (C @ H)."""
         H = np.asarray(H, np.float64)
@@ -67,6 +70,7 @@ class SlotAnchor:
         self.C = D @ self.C
         return self.C @ H
 
+    # Rejects a correction that moves any frame corner too far (or produces non-finite values).
     def _sane(self, D: np.ndarray, frame_size) -> bool:
         """A per-frame correction is small: no frame corner moves more than max_shift_frac."""
         w, h = frame_size
@@ -75,11 +79,13 @@ class SlotAnchor:
         return bool(np.all(np.isfinite(moved)) and np.abs(moved).max() < self.max_shift_frac * max(w, h))
 
 
+# Returns the slots whose name marks them as built from parked cars (prefix "Slot_P").
 def anchor_slots_of(slots: List[Dict], prefix: str = "Slot_P") -> List[Dict]:
     """The slots an auto map built from parked cars (tools/mapping/auto_slots_oblique.py)."""
     return [s for s in slots if str(s.get("name", "")).startswith(prefix)]
 
 
+# Builds a SlotAnchor when enabled and at least 12 anchor slots exist, otherwise returns None.
 def maybe_anchor(slots: List[Dict], enabled: bool) -> Optional[SlotAnchor]:
     anchors = anchor_slots_of(slots) if enabled else []
     return SlotAnchor(anchors) if len(anchors) >= 12 else None

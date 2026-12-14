@@ -76,11 +76,13 @@ DECISION_COLUMNS = (("decision_status", "TEXT"), ("decision_rule", "TEXT"), ("de
                     ("decision_seconds", "REAL"))
 
 
+# Serialises a value to JSON for a text column, keeping accented French characters readable.
 def _dumps(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
 class EventLog:
+    # Opens or creates the SQLite event database and adds decision columns missing from older files.
     def __init__(self, db_path=DB_PATH, keyframe_dir=None):
         """keyframe_dir defaults to the db path without its suffix (data/events.db ->
         data/events/), so two databases never share event-id folders."""
@@ -95,11 +97,13 @@ class EventLog:
                 if col not in have:
                     con.execute(f"ALTER TABLE events ADD COLUMN {col} {kind}")
 
+    # Opens a new read-write connection whose rows can be read by column name.
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.db_path, timeout=10)
         con.row_factory = sqlite3.Row
         return con
 
+    # Opens a read-only connection so SQL written by the LLM cannot modify the log.
     def connect_readonly(self) -> sqlite3.Connection:
         """Read-only connection (used for the LLM's SQL: it cannot change anything)."""
         con = sqlite3.connect(f"file:{self.db_path.as_posix()}?mode=ro", uri=True, timeout=10)
@@ -107,6 +111,7 @@ class EventLog:
         return con
 
     # ------------------------------------------------------------------ runs
+    # Records a new analysis run (replacing any earlier run with the same video key) and returns its id.
     def start_run(self, source: str, kind: str, config: str = "", model: str = "",
                   fps: Optional[float] = None, run_key: Optional[str] = None) -> str:
         """New run. A video analysed again with the same key replaces its earlier, unfinished
@@ -124,6 +129,7 @@ class EventLog:
                  time.strftime("%Y-%m-%dT%H:%M:%S"), fps))
         return run_id
 
+    # Deletes a run, its events and their keyframe folders, inside the caller's transaction.
     def _delete_run(self, con: sqlite3.Connection, run_id: str) -> None:
         for (eid,) in con.execute("SELECT event_id FROM events WHERE run_id = ?", (run_id,)).fetchall():
             folder = self.keyframe_dir / str(eid)
@@ -134,11 +140,13 @@ class EventLog:
         con.execute("DELETE FROM events WHERE run_id = ?", (run_id,))
         con.execute("DELETE FROM runs WHERE run_id = ?", (run_id,))
 
+    # Stores the run's final frame count and whether the whole video was analysed.
     def end_run(self, run_id: str, n_frames: int, complete: bool = True) -> None:
         with closing(self._connect()) as con, con:
             con.execute("UPDATE runs SET n_frames = ?, complete = ? WHERE run_id = ?",
                         (int(n_frames), int(complete), run_id))
 
+    # Returns the latest completed run for a replay-cache key, or None.
     def run_for_key(self, run_key: str) -> Optional[Dict]:
         """The finished run recorded for a replay-cache key, if any."""
         with closing(self._connect()) as con:
@@ -146,6 +154,7 @@ class EventLog:
                               "ORDER BY started_at DESC LIMIT 1", (run_key,)).fetchone()
         return dict(row) if row else None
 
+    # Lists the most recent runs, newest first, each with its number of incidents.
     def runs(self, limit: int = 50) -> List[Dict]:
         with closing(self._connect()) as con:
             rows = con.execute(
@@ -155,6 +164,7 @@ class EventLog:
         return [dict(r) for r in rows]
 
     # ---------------------------------------------------------------- events
+    # Inserts one event (incident or slot change) for a run and returns its new event id.
     def log_event(self, run_id: str, type: str, t_start: float, t_end: Optional[float] = None,
                   track_ids: Iterable[int] = (), slot_ids: Iterable[int] = (),
                   details: Optional[Dict] = None, source: str = "rule") -> int:
@@ -169,6 +179,7 @@ class EventLog:
                  _dumps(details or {}), source))
             return int(cur.lastrowid)
 
+    # Updates whitelisted columns of one event, e.g. its end time or the LLM's results.
     def update_event(self, event_id: int, **fields) -> None:
         """Set columns of one event (t_end, slot_ids, keyframes, llm_* ...)."""
         if not fields:
@@ -186,16 +197,19 @@ class EventLog:
             con.execute(f"UPDATE events SET {', '.join(c + ' = ?' for c in cols)} WHERE event_id = ?",
                         [fields[c] for c in cols] + [int(event_id)])
 
+    # Saves the LLM's review of an alert (verdict, confidence, cause, explanation) and marks it done.
     def set_verdict(self, event_id: int, verdict: Dict, model: str, seconds: float) -> None:
         self.update_event(event_id, llm_status="done", llm_verdict=verdict["verdict"],
                           llm_confidence=float(verdict["confidence"]), llm_cause=verdict.get("false_alarm_cause"),
                           llm_explanation=verdict.get("explication"), llm_model=model, llm_seconds=round(seconds, 2))
 
+    # Returns one event with its JSON fields decoded, or None if it does not exist.
     def event(self, event_id: int) -> Optional[Dict]:
         with closing(self._connect()) as con:
             row = con.execute("SELECT * FROM events WHERE event_id = ?", (int(event_id),)).fetchone()
         return self._decode(row) if row else None
 
+    # Returns events in time order, optionally filtered by run and by event type.
     def events(self, run_id: Optional[str] = None, types: Optional[Iterable[str]] = None) -> List[Dict]:
         q, args = "SELECT * FROM events WHERE 1=1", []
         if run_id is not None:
@@ -209,6 +223,7 @@ class EventLog:
             rows = con.execute(q + " ORDER BY t_start, event_id", args).fetchall()
         return [self._decode(r) for r in rows]
 
+    # Fetches just the LLM, decision and geometry verdict fields for the given events, keyed by id.
     def verdicts(self, event_ids: Iterable[int]) -> Dict[int, Dict]:
         """{event_id: {llm_*, decision_*, geo_verdict}} -- cheap, for the board."""
         ids = [int(i) for i in event_ids]
@@ -222,6 +237,7 @@ class EventLog:
                 f"WHERE event_id IN ({', '.join('?' * len(ids))})", ids).fetchall()
         return {r["event_id"]: dict(r) for r in rows}
 
+    # Turns a database row into a dict, parsing the JSON car ids, slot ids and details.
     @staticmethod
     def _decode(row: sqlite3.Row) -> Dict:
         d = dict(row)
@@ -231,13 +247,16 @@ class EventLog:
         return d
 
     # ------------------------------------------------------------- keyframes
+    # Returns the saved keyframe JPEG paths of an event, in order (empty if none).
     def keyframe_paths(self, event_id: int) -> List[Path]:
         folder = self.keyframe_dir / str(int(event_id))
         return sorted(folder.glob("key_*.jpg")) if folder.exists() else []
 
+    # Returns where an event's combined keyframe strip image is stored.
     def strip_path(self, event_id: int) -> Path:
         return self.keyframe_dir / str(int(event_id)) / "strip.jpg"
 
+    # Writes an event's keyframe JPEGs (and optional strip) to its folder and records how many.
     def save_keyframes(self, event_id: int, jpegs: List[bytes], strip: Optional[bytes] = None) -> None:
         folder = self.keyframe_dir / str(int(event_id))
         folder.mkdir(parents=True, exist_ok=True)

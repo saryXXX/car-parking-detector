@@ -19,6 +19,7 @@ VEHICLE_NAMES = {"car", "van", "truck", "bus", "motor", "motorcycle", "vehicle"}
 
 
 class AerialVehicleDetector:
+    # Loads the YOLO model, picks the vehicle class ids, and sets tiling/confidence/size-filter settings.
     def __init__(self, model_path: str = "yolov8n.pt", tile_frac: float = 1 / 3, overlap: float = 0.2,
                  imgsz: int = 1024, conf: float = 0.05, nms_iou: float = 0.4,
                  min_side_frac: float = 0.016, max_side_frac: float = 0.085,
@@ -39,6 +40,7 @@ class AerialVehicleDetector:
         # Vehicle size limits, as a fraction of the frame width (4K drone: ~60-330 px long side)
         self.min_side_frac, self.max_side_frac = min_side_frac, max_side_frac
 
+    # Returns the (x, y, size) of overlapping square tiles covering an H x W frame.
     def _tiles(self, H: int, W: int):
         t = min(int(round(W * self.tile_frac)), H, W)  # 1280 frame -> 427 px tiles
         step = int(t * (1 - self.overlap))
@@ -46,6 +48,7 @@ class AerialVehicleDetector:
         xs = sorted(set(list(range(0, max(1, W - t), step)) + [W - t]))
         return [(x, y, t) for y in ys for x in xs]
 
+    # Detects vehicles on the full frame or on tiles merged by NMS; returns size-filtered boxes and scores.
     def __call__(self, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Returns (boxes xyxy float32 [N,4] in frame pixels, scores [N])."""
         H, W = frame.shape[:2]
@@ -69,6 +72,7 @@ class AerialVehicleDetector:
         keep = torchvision.ops.nms(b, s, self.nms_iou)
         return self._size_filter(b[keep].numpy(), s[keep].numpy(), W)
 
+    # Keeps only boxes whose long/short sides fit vehicle size limits relative to frame width.
     def _size_filter(self, b: np.ndarray, s: np.ndarray, W: int) -> tuple[np.ndarray, np.ndarray]:
         """Drop boxes too small/large to be a vehicle (pedestrians, merged rows, trees)."""
         w, h = b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]

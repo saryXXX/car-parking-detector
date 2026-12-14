@@ -14,6 +14,7 @@ from src.video.presets import DEFAULT_CONF, DEFAULT_MODEL, VIDEO_PRESETS  # noqa
 REPORTS_DIR = Path("reports")
 
 
+# Adds the shared video/detector flags (--preset, --video, --config, --model, ...) to an eval CLI.
 def add_video_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--preset", choices=sorted(VIDEO_PRESETS),
                     help="Bundled video settings from src/video/presets.py (r1 = commercial lot, r2 = drone)")
@@ -28,6 +29,7 @@ def add_video_args(ap: argparse.ArgumentParser) -> None:
                                        "as fractions of the height (e.g. 0.27,0.52), or 'off' (default: preset's)")
 
 
+# Merges the chosen preset with explicit flags into one settings dict; exits if no video is given.
 def resolve_video_args(args: argparse.Namespace) -> dict:
     cfg = dict(VIDEO_PRESETS.get(args.preset, {}))
     for key in ("video", "config", "model", "imgsz"):
@@ -46,12 +48,14 @@ def resolve_video_args(args: argparse.Namespace) -> dict:
     return cfg
 
 
+# Creates the YOLO+ByteTrack VehicleTracker from the resolved settings, as app.py does.
 def build_tracker(cfg: dict, fps: float):
     from src.detection.tracker import VehicleTracker
     return VehicleTracker(model_name=cfg["model"], conf_threshold=cfg["conf"],
                           aerial=cfg["aerial"], fps=fps, imgsz=cfg["imgsz"], far_band=cfg.get("far_band"))
 
 
+# Creates the SpatialEngine (slots, occupancy, collisions), loading the ML collision model if given.
 def build_engine(cfg: dict, occupancy_mode: str = "rule", classifier=None, collision_model: str = None):
     """collision_model: path to LightGBM weights -> ML collision mode (as the dashboard does)."""
     from src.analytics.spatial_engine import SpatialEngine
@@ -67,13 +71,16 @@ def build_engine(cfg: dict, occupancy_mode: str = "rule", classifier=None, colli
 class NullVisualizer:
     """FramePipeline stand-in for headless runs: nothing is drawn."""
 
+    # No-op: headless runs don't draw the auto-detected slots.
     def set_dynamic_slots(self, slots):
         pass
 
+    # No-op: draws nothing and returns None instead of an annotated frame.
     def render(self, frame, *args, **kwargs):
         return None
 
 
+# Returns a one-line Markdown summary of the run settings (video, model, conf, imgsz, camera flags).
 def describe(cfg: dict) -> str:
     flags = [k for k in ("aerial", "oblique") if cfg.get(k)]
     if cfg.get("far_band"):

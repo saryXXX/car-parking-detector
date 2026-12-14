@@ -18,6 +18,7 @@ CROP_SIZE = (128, 256)  # (width, height), must match tools/training/build_slot_
 
 
 class SlotClassifier:
+    # Loads the cached occupied/empty classify model and finds the index of the "occupied" class.
     def __init__(self, weights_path: str, device: str = "cpu", every_n_frames: int = 3,
                  imgsz: int = 224):
         from src.detection.model_cache import get_yolo  # local import: optional dependency
@@ -32,6 +33,7 @@ class SlotClassifier:
         names = self.model.names  # {0: "empty", 1: "occupied"} or similar
         self._occupied_idx = next(i for i, n in names.items() if n.lower().startswith("occ"))
 
+    # Warps a slot's 4-corner polygon into a fixed-size upright crop (None if under 4 points).
     @staticmethod
     def _rectify(frame: np.ndarray, polygon: List[List[int]]) -> Optional[np.ndarray]:
         if len(polygon) < 4:
@@ -44,6 +46,7 @@ class SlotClassifier:
         M = cv2.getPerspectiveTransform(src, dst)
         return cv2.warpPerspective(frame, M, CROP_SIZE)
 
+    # Classifies all slot crops in one batch every n frames; returns {slot_id: p(occupied)}.
     def predict(self, frame: np.ndarray, slots: List[Dict]) -> Dict[int, float]:
         """Return {slot_id: p(occupied)} for every slot in `slots`.
 

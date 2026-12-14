@@ -27,6 +27,7 @@ CACHE_DIR = Path("data/cache/replays")
 KEEP_REPLAYS = 12  # oldest recordings beyond this are deleted
 
 
+# Returns [absolute path, size, mtime] identifying a file's version, or None if it doesn't exist.
 def _file_sig(path: Optional[str]) -> Optional[list]:
     if not path or not os.path.exists(path):
         return None
@@ -34,6 +35,7 @@ def _file_sig(path: Optional[str]) -> Optional[list]:
     return [os.path.abspath(path), st.st_size, int(st.st_mtime)]
 
 
+# Returns a SHA-1 over every .py file under src/, so code edits invalidate old recordings.
 def _code_fingerprint() -> str:
     h = hashlib.sha1()
     root = Path(__file__).resolve().parents[1]  # src/: every module of every sub-package
@@ -43,6 +45,7 @@ def _code_fingerprint() -> str:
     return h.hexdigest()
 
 
+# Hashes video, config, model, extra files, settings and code into a 20-char replay cache key.
 def make_key(video: str, config: str, model: str, extra_files: List[Optional[str]] = (), **settings) -> str:
     payload = {
         "video": _file_sig(video), "config": _file_sig(config), "model": _file_sig(model) or model,
@@ -51,6 +54,7 @@ def make_key(video: str, config: str, model: str, extra_files: List[Optional[str
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
+# Packs one frame's dashboard stats, dwell times and alerts into a compact JSON-safe dict.
 def ui_record(analytics: Dict) -> Dict:
     """The per-frame numbers the dashboard shows, in a compact JSON-safe form."""
     occupied = [int(sid) for sid, on in analytics.get("states", {}).items() if on]
@@ -82,6 +86,7 @@ class ReplayWriter:
     """Records frames into a temporary folder; `commit()` publishes it atomically, anything
     else (Back button, error, end of session) leaves no partial recording behind."""
 
+    # Creates a fresh temporary folder and opens its frames.bin for writing.
     def __init__(self, key: str, meta: Dict):
         self.final = CACHE_DIR / key
         self.tmp = CACHE_DIR / f"{key}.part{os.getpid()}"
@@ -93,11 +98,13 @@ class ReplayWriter:
         self.records: List[Dict] = []
         self.done = False
 
+    # Appends one JPEG frame to frames.bin and stores its offset and dashboard record.
     def add(self, jpeg: bytes, record: Dict):
         self.offsets.append(self._bin.tell())
         self._bin.write(jpeg)
         self.records.append(record)
 
+    # Writes index.json, renames the temp folder into place (retrying on Windows locks), then prunes.
     def commit(self):
         self.offsets.append(self._bin.tell())  # end of the last frame
         self._bin.close()
@@ -117,6 +124,7 @@ class ReplayWriter:
         self.done = True
         prune()
 
+    # Discards an uncommitted recording: closes the file and deletes the temp folder.
     def abort(self):
         if not self.done:
             self._bin.close()
@@ -124,6 +132,7 @@ class ReplayWriter:
 
 
 class Replay:
+    # Loads a recording's index.json (meta, offsets, records) and opens its frames.bin for reading.
     def __init__(self, folder: Path):
         index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
         self.meta: Dict = index["meta"]
@@ -133,14 +142,17 @@ class Replay:
         self.frame_count = len(self.records)
         self._bin = open(folder / "frames.bin", "rb")
 
+    # Returns the JPEG bytes of recorded frame i.
     def frame(self, i: int) -> bytes:
         self._bin.seek(self.offsets[i])
         return self._bin.read(self.offsets[i + 1] - self.offsets[i])
 
+    # Closes the recording's frames.bin file.
     def close(self):
         self._bin.close()
 
 
+# Opens the recording for a key (touching it so pruning keeps it); deletes it and returns None if corrupt.
 def load(key: str) -> Optional[Replay]:
     folder = CACHE_DIR / key
     if not (folder / "index.json").exists():
@@ -154,6 +166,7 @@ def load(key: str) -> Optional[Replay]:
     return replay
 
 
+# Deletes completed recordings beyond the `keep` most recently used ones.
 def prune(keep: int = KEEP_REPLAYS):
     if not CACHE_DIR.exists():
         return

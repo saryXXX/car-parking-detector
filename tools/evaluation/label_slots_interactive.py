@@ -52,21 +52,25 @@ UNSET, EMPTY, OCCUPIED = -1, 0, 1
 COLORS = {UNSET: (255, 255, 0), EMPTY: (0, 200, 0), OCCUPIED: (0, 0, 230)}
 
 
+# True if the point lies inside or on the edge of the polygon.
 def point_in_poly(pt, poly):
     return cv2.pointPolygonTest(np.array(poly, dtype=np.float32), pt, False) >= 0
 
 
+# Loads slot polygons from a config file via SpatialEngine (accepts both config shapes).
 def load_slots(config_path):
     """Slots from either config shape (flat list, or {"slots": [...]} from src/slots/calibrate.py)."""
     return SpatialEngine(config_path=str(config_path)).slots
 
 
+# Reads an existing labels CSV as (frame, slot_id, occupied) tuples, for --resume.
 def read_rows(path):
     with open(path, newline="", encoding="utf-8") as f:
         return [(int(r["frame"]), int(r["slot_id"]), int(r["occupied"])) for r in csv.DictReader(f)]
 
 
 class InteractiveLabeler:
+    # Opens the video, sets the sampling interval, optional camera-motion compensation and prior labels.
     def __init__(self, source, slots, every_sec, max_frames, use_gmc=True, rows=()):
         self.cap = cv2.VideoCapture(source)
         if not self.cap.isOpened():
@@ -82,6 +86,7 @@ class InteractiveLabeler:
         self.labels = {}
         self.window = "Slot labeler -- click=cycle  A/E=fill unset  C=clear  N/space=accept  S=save+quit  Q=quit"
 
+    # On left click, cycles the clicked slot's label: unset -> occupied -> empty -> unset.
     def mouse_callback(self, event, x, y, flags, param):
         if event != cv2.EVENT_LBUTTONDOWN:
             return
@@ -91,6 +96,7 @@ class InteractiveLabeler:
                 self.labels[s["id"]] = {UNSET: OCCUPIED, OCCUPIED: EMPTY, EMPTY: UNSET}[cur]
                 break
 
+    # Returns the frame with slots coloured by label, slot ids, a status banner and the colour legend.
     def draw(self, frame, frame_idx):
         img = frame.copy()
         overlay = img.copy()
@@ -121,23 +127,27 @@ class InteractiveLabeler:
             x += 230
         return img
 
+    # Draws a dark status bar with the given text along the bottom of the image, in place.
     @staticmethod
     def _banner(img, text):
         h, w = img.shape[:2]
         cv2.rectangle(img, (0, h - 30), (w, h), (20, 20, 20), -1)
         cv2.putText(img, text, (10, h - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
 
+    # True if the user closed the labeler window (or it no longer exists).
     def _window_closed(self):
         try:
             return cv2.getWindowProperty(self.window, cv2.WND_PROP_VISIBLE) < 1
         except cv2.error:
             return True
 
+    # Adds this frame's set (non-unset) slot labels to the rows to be saved.
     def _accept(self, frame_idx):
         for sid, lab in self.labels.items():
             if lab != UNSET:
                 self.rows.append((frame_idx, sid, lab))
 
+    # Main loop: samples frames, warps slots with the camera, handles keys/clicks, always saves on exit.
     def run(self, out_path):
         cv2.namedWindow(self.window, cv2.WINDOW_NORMAL)  # resizable; clicks stay in image coords
         cv2.setMouseCallback(self.window, self.mouse_callback)
@@ -200,6 +210,7 @@ class InteractiveLabeler:
             cv2.destroyAllWindows()
             self.cap.release()
 
+    # Writes all accepted labels to the CSV (sorted) and prints why labeling stopped.
     def _save(self, out_path):
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         with open(out_path, "w", newline="", encoding="utf-8") as f:
@@ -212,6 +223,7 @@ class InteractiveLabeler:
             print("     To continue later, run the same command with --resume added.")
 
 
+# CLI: resolves video/config (preset or flags), handles --resume, and starts the interactive labeler.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--preset", choices=sorted(VIDEO_PRESETS), help="Bundled video (src/video/presets.py)")

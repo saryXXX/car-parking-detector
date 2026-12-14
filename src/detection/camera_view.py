@@ -21,6 +21,7 @@ SKY_FRACTION = 0.20      # share of smooth sky-like pixels in the top 15 % of th
 PERSPECTIVE_RATIO = 1.4  # near cars / far cars, median box height
 
 
+# Returns the share of smooth, bright-or-blue (sky-like) pixels in the top band of the frame.
 def sky_fraction(frame: np.ndarray, top: float = 0.15) -> float:
     """Share of sky-like pixels in the top of the frame: bright and unsaturated (overcast) or
     blue, AND smooth. Pale concrete and white car roofs seen from above are bright too, but
@@ -36,6 +37,7 @@ def sky_fraction(frame: np.ndarray, top: float = 0.15) -> float:
     return float(((overcast | blue) & smooth).mean())
 
 
+# Compares median car height in the lower vs upper half of the image (NaN if too few cars).
 def perspective_ratio(boxes: np.ndarray) -> float:
     """Median height of the lower-half cars over the upper-half cars (1 = no perspective)."""
     if len(boxes) < 8:
@@ -48,6 +50,7 @@ def perspective_ratio(boxes: np.ndarray) -> float:
     return float(np.median(hgt[lo]) / max(np.median(hgt[hi]), 1e-6))
 
 
+# Classifies the view as "oblique" or "top_down" from the sky and perspective cues, with a reason.
 def decide(sky: float, ratio: float, n_cars: int) -> Tuple[str, str]:
     """(view, reason) from the two cues."""
     if sky >= SKY_FRACTION:
@@ -59,6 +62,7 @@ def decide(sky: float, ratio: float, n_cars: int) -> Tuple[str, str]:
     return "top_down", f"no sky and only {n_cars} cars seen at an angle (top-down cars look unlike COCO cars)"
 
 
+# Runs YOLO on one frame and returns the guessed camera view and the reason for it.
 def guess_view(frame: np.ndarray, model: str = "yolov8n-seg.pt", conf: float = 0.25) -> Dict:
     """{'view': 'oblique' | 'top_down', 'reason': str} for one frame (pipeline size, BGR)."""
     from src.detection.model_cache import get_yolo
@@ -72,6 +76,7 @@ def guess_view(frame: np.ndarray, model: str = "yolov8n-seg.pt", conf: float = 0
     return {"view": view, "reason": reason}
 
 
+# Reads a video's first frame, resizes it to 1280 px wide, and guesses its camera view.
 def guess_view_of_video(path: str, **kw) -> Dict:
     cap = cv2.VideoCapture(path)
     ok, frame = cap.read()

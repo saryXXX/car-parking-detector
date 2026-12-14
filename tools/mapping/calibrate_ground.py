@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 
+# Pairs the corners of front/back-row bays (A*/B*) with their known ground positions in metres; returns img, gnd, row.
 def bay_points(slots, front="A", back="B", width=2.4, length=4.8):
     img, gnd, row = [], [], []
     for s in slots:
@@ -42,16 +43,19 @@ def bay_points(slots, front="A", back="B", width=2.4, length=4.8):
     return np.float64(img), np.float64(gnd), np.array(row)
 
 
+# Fits the image-to-metres homography by least squares and normalises it so H[2,2] = 1.
 def fit(img, gnd):
     H, _ = cv2.findHomography(img, gnd, 0)
     return H / H[2, 2]
 
 
+# Returns the per-point distance in metres between projected image corners and their true ground positions.
 def errors(H, img, gnd):
     q = cv2.perspectiveTransform(img.reshape(-1, 1, 2), H).reshape(-1, 2)
     return np.hypot(*(q - gnd).T)
 
 
+# CLI: fits the ground homography, cross-checks row vs row, optionally draws a grid preview and saves it to the config.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)

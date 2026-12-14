@@ -24,6 +24,7 @@ PX_PER_METRE_FALLBACK = 75.0  # matches SpatialEngine's collision_dist_threshold
 
 
 class CollisionModel:
+    # Loads the LightGBM model and its alert thresholds, and sets up per-track and per-pair state.
     def __init__(self, model_path: str, pixel_to_metre_scale: float = 1.0 / PX_PER_METRE_FALLBACK,
                  hysteresis_frames: int = 3):
         self.model = lgb.Booster(model_file=model_path)
@@ -38,11 +39,13 @@ class CollisionModel:
         self._histories: Dict[int, TrackHistory] = {}
         self._pair_alert_streak: Dict[Tuple[int, int], int] = {}
 
+    # Returns the position history of a track, creating an empty one the first time it is seen.
     def _get_history(self, track_id: int) -> TrackHistory:
         if track_id not in self._histories:
             self._histories[track_id] = TrackHistory()
         return self._histories[track_id]
 
+    # Records a car's position this frame in metres (ground calibration or pixel fallback scale).
     def update_track(self, track_id: int, bbox, t: float, ground_m=None):
         """Push one frame of a track's position in metres: `ground_m` when the camera has a
         ground calibration (config "ground_homography"), else the bottom-centre pixel times
@@ -54,6 +57,7 @@ class CollisionModel:
         hist = self._get_history(track_id)
         hist.push_position(t, x, y)
 
+    # Scores each close pair with the model; returns alerts for pairs flagged several frames in a row.
     def predict(self, pairs: List[Tuple[int, int]], fps: float, t: float) -> List[Dict]:
         """pairs: list of (track_id_a, track_id_b) for tracks closer than ~8 m.
         Returns one dict per pair with the same key shape SpatialEngine's rule alerts use."""
