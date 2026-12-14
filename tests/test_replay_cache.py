@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from src import replay_cache
+from src.video import replay_cache
 
 
 @pytest.fixture(autouse=True)

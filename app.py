@@ -18,21 +18,23 @@ import pandas as pd
 import streamlit as st
 import winsound
 
-from src import llm_decision, llm_reviewer, model_cache, replay_cache
-from src.event_log import EventLog
-from src.event_log import REVIEWED_TYPES
-from src.event_recorder import EventRecorder, RunViewer
-from src.event_recorder import badge as llm_badge
-from src.incident_log import LABELS as INCIDENT_LABELS
-from src.incident_log import fmt_clock
-from src.incident_log import LABELS as INCIDENT_LABELS
-from src.incident_log import IncidentLog
-from src.pipeline import FramePipeline
-from src.presets import VIDEO_PRESETS
-from src.spatial_engine import SpatialEngine
-from src.tracker import VehicleTracker
-from src.video_io import FrameReader, read_frame_at
-from src.visualizer import ParkingVisualizer
+from src.detection import model_cache
+from src.llm import llm_decision, llm_reviewer
+from src.video import replay_cache
+from src.events.event_log import EventLog
+from src.events.event_log import REVIEWED_TYPES
+from src.events.event_recorder import EventRecorder, RunViewer
+from src.events.event_recorder import badge as llm_badge
+from src.analytics.incident_log import LABELS as INCIDENT_LABELS
+from src.analytics.incident_log import fmt_clock
+from src.analytics.incident_log import LABELS as INCIDENT_LABELS
+from src.analytics.incident_log import IncidentLog
+from src.analytics.pipeline import FramePipeline
+from src.video.presets import VIDEO_PRESETS
+from src.analytics.spatial_engine import SpatialEngine
+from src.detection.tracker import VehicleTracker
+from src.video.video_io import FrameReader, read_frame_at
+from src.video.visualizer import ParkingVisualizer
 
 
 st.set_page_config(
@@ -108,7 +110,7 @@ EPISODES = [
         "genres": ["Real footage", "Moving camera", "GMC"],
         "desc": "Handheld 4K footage of a commercial lot. Global motion compensation keeps "
                 "the slot map pinned to the ground while YOLO tracks every car.",
-        **VIDEO_PRESETS["r1"],  # video, slot config, oblique mode, imgsz (src/presets.py)
+        **VIDEO_PRESETS["r1"],  # video, slot config, oblique mode, imgsz (src/video/presets.py)
     },
     {
         "id": "r2", "badge": "4K", "kicker": "Real footage",
@@ -117,7 +119,7 @@ EPISODES = [
         "genres": ["Real footage", "Drone", "235 slots"],
         "desc": "A 90° top-down drone pass over a 235-slot lot. Occupancy for every "
                 "single slot, seen from above.",
-        **VIDEO_PRESETS["r2"],  # video, slot config, aerial detector (src/presets.py)
+        **VIDEO_PRESETS["r2"],  # video, slot config, aerial detector (src/video/presets.py)
     },
     {
         "id": "upload", "badge": "", "kicker": "Bring your own", "icon": "📁",
@@ -179,7 +181,7 @@ THUMB_WIDTHS = (480, 1280)
 
 
 def _thumb_sig(ep_id):
-    src = EP_BY_ID[ep_id].get("video") or "src/visualizer.py"  # sim thumbnails follow the renderer
+    src = EP_BY_ID[ep_id].get("video") or "src/video/visualizer.py"  # sim thumbnails follow the renderer
     return f"{int(os.path.getmtime(src))}" if os.path.exists(src) else "0"
 
 
@@ -334,7 +336,7 @@ with nav_settings:
             index=0, key="occupancy_mode_label",
             disabled=not slot_weights_exist,
             help=None if slot_weights_exist else
-                 "Entraînez d'abord le classifieur de places (tools/build_slot_dataset.py "
+                 "Entraînez d'abord le classifieur de places (tools/training/build_slot_dataset.py "
                  "puis `yolo classify train`) pour activer ce mode.",
         )
         occupancy_mode = {"Règles": "rule", "CNN": "cnn", "Fusion": "fusion"}[occupancy_mode_label]
@@ -346,8 +348,8 @@ with nav_settings:
             index=0, key="collision_mode_label",
             disabled=not collision_weights_exist,
             help=None if collision_weights_exist else
-                 "Entraînez d'abord le modèle (tools/simulate_trajectories.py puis "
-                 "tools/train_collision_model.py) pour activer ce mode.",
+                 "Entraînez d'abord le modèle (tools/training/simulate_trajectories.py puis "
+                 "tools/training/train_collision_model.py) pour activer ce mode.",
         )
         collision_mode = {"Règles": "rule", "ML": "ml"}[collision_mode_label]
         llm_ready, llm_status_text = llm_reviewer.status()
@@ -369,7 +371,7 @@ with nav_settings:
         ) and llm_ready
         st.caption(("🟢 " if llm_ready else "⚪ ") + llm_status_text)
 
-# Every analysis, simulation and live run is written to data/events.db (src/event_log.py);
+# Every analysis, simulation and live run is written to data/events.db (src/events/event_log.py);
 # the local LLM reads it (alert checks, reports, questions).
 EVENT_LOG = EventLog()
 
@@ -436,7 +438,7 @@ def render_webcam_controls():
     )
     current = st.session_state.get("webcam_config", UPLOAD_CONFIGS[0])
     st.session_state.webcam_config = st.selectbox(
-        "Slot layout (calibrate with src/calibrate.py --source <same URL> first)",
+        "Slot layout (calibrate with src/slots/calibrate.py --source <same URL> first)",
         UPLOAD_CONFIGS, index=UPLOAD_CONFIGS.index(current), key="webcam_config_widget",
     )
 
@@ -870,14 +872,14 @@ def build_engine():
     slot_classifier = None
     mode = effective_occupancy_mode()
     if mode == "either":
-        from src.slot_appearance import AsphaltClassifier
+        from src.slots.slot_appearance import AsphaltClassifier
         slot_classifier = AsphaltClassifier(every_n_frames=3)
     elif occupancy_mode != "rule" and slot_weights_exist:
-        from src.slot_classifier import SlotClassifier
+        from src.slots.slot_classifier import SlotClassifier
         slot_classifier = SlotClassifier(slot_weights_path, every_n_frames=3)
 
     # Built without a collision_model first so we can read the engine's resolved
-    # px_per_metre (explicit > calibrated via src/calibrate.py --ref-metres > 75px/m
+    # px_per_metre (explicit > calibrated via src/slots/calibrate.py --ref-metres > 75px/m
     # fallback) and hand the ML model the SAME scale, instead of each guessing separately.
     engine = SpatialEngine(config_path=config_file, occupancy_mode=mode,
                            slot_classifier=slot_classifier, collision_mode=collision_mode,
@@ -885,7 +887,7 @@ def build_engine():
                            oblique=episode.get("oblique", False),
                            lanes_required="Scénario" not in source_type)
     if collision_mode == "ml" and collision_weights_exist:
-        from src.collision_model import CollisionModel
+        from src.collision.collision_model import CollisionModel
         engine.collision_model = CollisionModel(collision_weights_path,
                                                 pixel_to_metre_scale=1.0 / engine.px_per_metre)
     return engine
@@ -1236,11 +1238,11 @@ def ensure_auto_slots(path: str, view: str):
                                              "(first play of this video only)")
     try:
         if view == "top_down":
-            from tools.auto_slots_from_detections import build
+            from tools.mapping.auto_slots_from_detections import build
             model = AERIAL_MODEL if os.path.exists(AERIAL_MODEL) else "yolov8n.pt"
             summary = build(path, str(out), model=model, progress=progress)
         else:
-            from tools.auto_slots_oblique import build
+            from tools.mapping.auto_slots_oblique import build
             summary = build(path, str(out), stride=2, ground_gmc=True, progress=progress)
     except Exception as e:  # noqa: BLE001 -- shown to the user, who can pick another view / map
         out.unlink(missing_ok=True)
@@ -1274,7 +1276,7 @@ def detect_view(path: str) -> str:
     """Oblique or top-down, guessed from the first frame (cached per file)."""
     key = f"view_guess::{path}::{os.path.getsize(path)}"
     if key not in st.session_state:
-        from src.camera_view import guess_view_of_video
+        from src.detection.camera_view import guess_view_of_video
         wait_for_models()
         with status_placeholder, st.spinner("Detecting the camera type…"):
             try:

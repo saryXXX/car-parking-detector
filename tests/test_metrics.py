@@ -1,6 +1,6 @@
 import pytest
 
-from src.metrics import binary_metrics, count_errors, iou_matrix, mot_metrics, read_mot, write_mot
+from src.analytics.metrics import binary_metrics, count_errors, iou_matrix, mot_metrics, read_mot, write_mot
 
 
 def box(x, y, w=10, h=10):

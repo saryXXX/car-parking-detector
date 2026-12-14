@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from src.trajectory_features import TrackHistory, TrackSample, pair_features, time_to_collision
+from src.collision.trajectory_features import TrackHistory, TrackSample, pair_features, time_to_collision
 
 
 def make_history(points, heading=0.0):

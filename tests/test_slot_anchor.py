@@ -1,10 +1,10 @@
-"""Re-anchoring an auto slot map on its parked cars (src/slot_anchor.py)."""
+"""Re-anchoring an auto slot map on its parked cars (src/slots/slot_anchor.py)."""
 
 import cv2
 import numpy as np
 import pytest
 
-from src.slot_anchor import SlotAnchor, anchor_slots_of, ground_point, maybe_anchor
+from src.slots.slot_anchor import SlotAnchor, anchor_slots_of, ground_point, maybe_anchor
 
 
 def slot_at(i, x, y):
@@ -12,7 +12,7 @@ def slot_at(i, x, y):
 
 
 def car_on(pt, w=40, h=30):
-    """A detection whose ground point (src.slot_anchor.ground_point) is `pt`."""
+    """A detection whose ground point (src.slots.slot_anchor.ground_point) is `pt`."""
     x, y = pt
     y2 = y + 0.15 * h
     return {"id": 0, "bbox": (x - w / 2, y2 - h, x + w / 2, y2)}

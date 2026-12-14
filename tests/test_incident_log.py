@@ -1,6 +1,6 @@
 """Incident log: per-frame alerts -> one row per incident with cars and timestamps."""
 
-from src.incident_log import IncidentLog, fmt_clock
+from src.analytics.incident_log import IncidentLog, fmt_clock
 
 EMPTY = {"collisions": [], "straddles": [], "obstructions": []}
 

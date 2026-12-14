@@ -50,7 +50,7 @@ This project uses **the surveillance cameras a lot already has** (fixed or drone
 - turn the tracks into useful signals: **dwell time, overstays, badly parked cars, near-misses and collisions**.
 
 > Semester project — *Visual Tracking & Intelligent Applications*.
-> The original Phase 1 scoping document lives in [`docs/PHASE1_CADRAGE.md`](docs/PHASE1_CADRAGE.md).
+> The original Phase 1 scoping document lives in [`docs/PHASE1_CADRAGE.md`](docs/planning/PHASE1_CADRAGE.md).
 
 <details>
 <summary><b>🧭 New here? Pick a path</b> (click to expand)</summary>
@@ -112,7 +112,7 @@ This project uses **the surveillance cameras a lot already has** (fixed or drone
 | 🚁 | Top-down / drone detection (geo-trax aerial YOLOv8s, `aerial` mode) | ✅ |
 | 🎯 | Multi-object tracking with persistent IDs (ByteTrack) | ✅ |
 | 🅿️ | Slot occupancy map (polygon slots + CNN classifier) | ✅ |
-| 🗺️ | Automatic slot map from parked cars (`tools/auto_slots_from_detections.py`) | ✅ |
+| 🗺️ | Automatic slot map from parked cars (`tools/mapping/auto_slots_from_detections.py`) | ✅ |
 | 🚪 | Virtual tripwires: entry / exit counters | ✅ |
 | 📊 | Global occupancy rate | ✅ |
 | ⏱️ | Dwell time per car + overstay alert | ✅ |
@@ -275,51 +275,79 @@ mindmap
 
 ```text
 .
-├── app.py                        # 🖥️ Streamlit dashboard ("Parking Watch"): episodes, upload, webcam, model settings
+├── app.py                        # 🖥️ Streamlit dashboard ("Parking Watch"): episodes, upload, webcam, assistant
 ├── main.py                       # ⌨️ CLI: real video / webcam, or one of the 4 simulation scenarios
-├── requirements.txt
+├── requirements.txt · requirements-ci.txt · ruff.toml
 │
-├── src/                          # 🧠 Core pipeline — imported by app.py and main.py
-│   ├── tracker.py                #   YOLO detection + ByteTrack → tracks with persistent IDs (+ seg masks, far-band 4K tiles)
-│   ├── aerial_detector.py        #   Detector for top-down drone footage (tiled COCO fallback / aerial weights)
-│   ├── motion_compensator.py     #   Keyframe GMC: ORB + RANSAC homography, warps slots with the camera
-│   ├── spatial_engine.py         #   Slots ↔ tracks: occupancy, hysteresis, dwell, tripwire, straddle, collisions
-│   ├── slot_classifier.py        #   CNN free/occupied classifier on rectified slot crops
-│   ├── trajectory_features.py    #   Metric pair features (TTC, closing speed, decel, reversing…)
-│   ├── collision_model.py        #   Runtime LightGBM near-miss / collision predictor with hysteresis
-│   ├── visualizer.py             #   Overlays: slots, boxes, IDs, HUD, alert pulses
-│   ├── calibrate.py              #   Click-4-corners slot calibration (+ px/metre scale)
-│   ├── pipeline.py               #   One frame end to end; GMC runs in parallel with GPU detection
-│   ├── video_io.py               #   Background frame reader (decode + 4K→720p off the main thread)
-│   ├── model_cache.py            #   Load YOLO weights once per process + background GPU warm-up
-│   ├── presets.py                #   Per-video settings shared by the dashboard and the eval tools
-│   ├── metrics.py                #   Occupancy metrics + MOTA / IDF1 / ID switches, MOT file I/O
-│   └── replay_cache.py           #   Analyse a clip once, replay it at native fps afterwards
+├── src/                          # 🧠 Core code — imported by app.py, main.py and the tools
+│   ├── detection/                #   👁️ Seeing the cars
+│   │   ├── tracker.py            #     YOLO detection + ByteTrack → persistent IDs (+ seg masks, far-band 4K tiles)
+│   │   ├── aerial_detector.py    #     Top-down drone footage (tiled COCO fallback / aerial weights)
+│   │   ├── motion_compensator.py #     Keyframe GMC: ORB + RANSAC homography, warps slots with the camera
+│   │   ├── camera_view.py        #     Angled (pole) or straight-down (drone) camera?
+│   │   └── model_cache.py        #     Load YOLO weights once per process + GPU warm-up
+│   ├── slots/                    #   🅿️ Parking slots
+│   │   ├── calibrate.py          #     Click-4-corners slot calibration (+ px/metre scale)
+│   │   ├── slot_anchor.py        #     Keep an auto map stuck to the parked cars it came from
+│   │   ├── slot_classifier.py    #     CNN free/occupied classifier on rectified slot crops
+│   │   └── slot_appearance.py    #     Training-free: does the bay look like empty asphalt?
+│   ├── analytics/                #   📊 Understanding the lot
+│   │   ├── spatial_engine.py     #     Slots ↔ tracks: occupancy, dwell, straddle, lanes, collisions
+│   │   ├── pipeline.py           #     One frame end to end (GMC in parallel with detection)
+│   │   ├── incident_log.py       #     Per-frame alerts → incidents with a start and an end
+│   │   └── metrics.py            #     Occupancy metrics + MOTA / IDF1 / ID switches
+│   ├── collision/                #   💥 Collisions and near misses
+│   │   ├── trajectory_features.py#     Metric pair features (TTC, closing speed, decel, reversing…)
+│   │   ├── collision_model.py    #     Runtime LightGBM predictor with hysteresis
+│   │   └── alert_geometry.py     #     Geometric check: do the two paths really come close?
+│   ├── events/                   #   🗂️ Memory
+│   │   ├── event_log.py          #     SQLite event log (data/events.db)
+│   │   └── event_recorder.py     #     Dashboard records → event-log rows + keyframes
+│   ├── llm/                      #   🤖 Local LLM (Ollama)
+│   │   ├── llm_reviewer.py       #     Reports, history questions, the single LLM worker thread
+│   │   └── llm_decision.py       #     ⚖️ The dispatcher: rule, priority, action + guard-rails
+│   └── video/                    #   🎞️ Video in and out
+│       ├── video_io.py           #     Background frame reader (decode + 4K→720p)
+│       ├── replay_cache.py       #     Analyse a clip once, replay it at native fps
+│       ├── visualizer.py         #     Overlays: slots, boxes, IDs, HUD, alert pulses
+│       └── presets.py            #     Settings of the bundled videos (r1, r2, j1)
 │
-├── tools/                        # 🛠️ One-off scripts: build slot maps, datasets, train, evaluate
-│   ├── auto_slots_from_detections.py   # Drone: slot map from persistent parked cars
-│   ├── auto_slots_oblique.py           # Pole camera: one ground-band slot per parked car
-│   ├── edit_slots.py                   # Add / delete slots on any frame of a moving-camera video
-│   ├── label_slots_interactive.py      # Click slots (moved with the camera) to label ground truth → labels.csv
-│   ├── build_slot_dataset.py           # PKLot / folders / video → yolo-classify dataset
-│   ├── finetune_slot_classifier.py     # Adapt the slot CNN to a new camera
-│   ├── simulate_trajectories.py        # Synthetic metric car-park conflicts (shapely labels)
-│   ├── train_collision_model.py        # LightGBM 3-class training + report
-│   ├── eval_occupancy.py               # Occupancy accuracy / F1 / count error vs hand labels (rule, cnn, fusion)
-│   ├── eval_tracking.py                # MOTA, IDF1, ID switches vs a CVAT MOT 1.1 ground truth
-│   ├── eval_id_stability.py            # Do parked cars keep one ID? (uses the occupancy labels)
-│   ├── baseline_ultralytics_parking.py # Ultralytics ParkingManagement baseline for comparison
-│   └── download_models.py              # Fetch aerial detectors from Hugging Face
+├── tools/                        # 🛠️ Scripts run by hand
+│   ├── mapping/                  #   🗺️ Build and edit slot maps
+│   │   ├── auto_slots_from_detections.py  # Drone: slot map from persistent parked cars
+│   │   ├── auto_slots_oblique.py          # Pole camera: one ground-band slot per parked car
+│   │   ├── painted_bays.py                # Empty bays from the painted lines
+│   │   ├── edit_slots.py                  # Add / redraw / delete slots on a moving-camera video
+│   │   └── calibrate_ground.py            # Ground homography: pixels → metres
+│   ├── training/                 #   🏋️ Data and training
+│   │   ├── simulate_trajectories.py       # Synthetic car-park conflicts
+│   │   ├── train_collision_model.py       # LightGBM 3-class training + report
+│   │   ├── build_slot_dataset.py          # PKLot / folders / video → yolo-classify dataset
+│   │   ├── finetune_slot_classifier.py    # Adapt the slot CNN to a new camera
+│   │   └── download_models.py             # Fetch the aerial detectors
+│   └── evaluation/               #   📏 Measure everything (writes reports/)
+│       ├── eval_common.py                 # Shared set-up of the eval tools
+│       ├── label_slots_interactive.py     # Hand-label slot occupancy → labels.csv
+│       ├── eval_occupancy.py · eval_tracking.py · eval_id_stability.py
+│       ├── eval_llm_review.py · eval_llm_decisions.py
+│       ├── baseline_ultralytics_parking.py # Ultralytics ParkingManagement baseline
+│       └── record_events.py               # Run a video without the dashboard → event log
 │
-├── configs/                      # 🗺️ Slot polygons per camera (+ lane / no-slot zones) and dataset YAMLs
+├── tests/                        # 🧪 pytest, one file per module (156 tests)
+├── prompts/                      # 💬 LLM instructions + the parking rulebook (parking_policy.md)
+├── configs/                      # 🗺️ Slot maps per camera (+ zones, ground homography) and dataset YAMLs
 ├── models/                       # ⚖️ Weights (git-ignored except LightGBM) + model_cards/
+├── reports/                      # 📈 Evaluation results (occupancy, tracking, collision, LLM)
 ├── notebooks/                    # 📓 Phase 1 simulation, Phase 2 GMC, Phase 2 fine-tuning
-├── reports/                      # 📈 collision_eval.md and training logs
 ├── assets/                       # 🖼️ GIFs, SVGs and images used in docs
-├── docs/                         # 📄 Phase 1 scoping
-├── tests/                        # 🧪 pytest (trajectory features / TTC)
-├── data/ · datasets/ · runs/     # (local) raw videos, slot crops, Ultralytics runs
-└── *.py at root                  # 🧪 Phase 1 experiments — see "Legacy scripts" below
+├── docs/
+│   ├── PROJECT_HANDBOOK.md       #   📘 The full guide
+│   ├── planning/                 #   Phase 1 scoping, plan.md, add-ons-plan.md
+│   ├── course/                   #   Cahier des charges (PDF) + Phase 1 slides
+│   └── archive/                  #   Old v2 / fine-tuning notes
+├── archive/legacy_scripts/       # 🧪 Phase 1 / v2 experiments, kept for reference (not maintained)
+├── data/ · datasets/ · runs/     # (local) videos, event log, slot crops, Ultralytics runs
+└── *.mp4 · *.pt at root          # (local) the two bundled videos and YOLO weights, loaded by name
 ```
 
 </details>
@@ -338,7 +366,7 @@ Two shapes are accepted by `SpatialEngine._load_config()`:
 
 // 2. Full: slots + zones + optional scale
 {
-  "px_per_metre": 42.0,                     // from src/calibrate.py --ref-metres (fallback 75)
+  "px_per_metre": 42.0,                     // from src/slots/calibrate.py --ref-metres (fallback 75)
   "slots":         [ { "id", "name", "zone", "polygon", "max_dwell_minutes" } ],
   "lane_zones":    [ { "polygon": [...] } ], // aisles: obstruction + collision checks
   "no_slot_zones": [ { "polygon": [...] } ]  // roads, kiosks — ignored by auto_slots_oblique.py
@@ -396,7 +424,7 @@ Stock COCO YOLO misses top-down cars (they're small and it often calls them *cel
 Both regimes end in a **size filter**: boxes whose long side is outside ~1.6–8.5 % of frame width (pedestrians, merged rows, trees) are dropped.
 In aerial mode the tracker uses a standalone `BYTETracker` with `track_buffer ≥ 2 s`, `fuse_score=False`, and lowered thresholds for the COCO fallback so low-score parked cars still get IDs.
 
-Get the weights: `python tools/download_models.py` (add `--all` for VisDrone). Model cards in [`models/model_cards/`](models/model_cards/).
+Get the weights: `python tools/training/download_models.py` (add `--all` for VisDrone). Model cards in [`models/model_cards/`](models/model_cards).
 
 </details>
 
@@ -441,7 +469,7 @@ Per clip, replayed like the app does (1,500 held-out simulated clips) and on rea
 | Alerts on j1, CCTV crash (rules: 5) | 504 | **12**, the real crash typed **COLLISION** (p 0.93) |
 | Alerts on r2, drone, no calibration | 10,877 | 1,669 |
 
-> ⚠️ Rule mode stays the default: on real footage ML mode still raises far more alerts than the rules. The commercial lot (r1) has a ground homography (`tools/calibrate_ground.py`, mean error 0.09 m), so its tracks are in real metres. Other cameras fall back to a single px/m scale, which is why the drone video stays noisy. The previous model is kept as `models/collision_lgbm_v1.txt`.
+> ⚠️ Rule mode stays the default: on real footage ML mode still raises far more alerts than the rules. The commercial lot (r1) has a ground homography (`tools/mapping/calibrate_ground.py`, mean error 0.09 m), so its tracks are in real metres. Other cameras fall back to a single px/m scale, which is why the drone video stays noisy. The previous model is kept as `models/collision_lgbm_v1.txt`.
 
 </details>
 
@@ -625,7 +653,7 @@ flowchart TB
       direction LR
       a1[auto_slots_from_detections.py<br/>drone] --> cfg[(configs/*.json)]
       a2[auto_slots_oblique.py<br/>pole camera] --> cfg
-      a3[src/calibrate.py<br/>by hand] --> cfg
+      a3[src/slots/calibrate.py<br/>by hand] --> cfg
     end
     subgraph OCC["🅿️ Slot classifier"]
       direction LR
@@ -667,7 +695,7 @@ flowchart TB
 | `build_slot_dataset.py` | Builds `train/val/test × occupied/empty` crops from **PKLot XML**, pre-cropped folders, or **your video + labels**; splits by lot/session so validation is honest | `build_from_pklot_xml`, `build_from_cropped_folders`, `build_from_video`, `warp_quad`, `assign_split` |
 | `finetune_slot_classifier.py` | Continue training from the PKLot checkpoint at low LR (or from `yolo11n-cls.pt`) | `ensure_val_split`, `main` |
 | `eval_occupancy.py` | Runs the full dashboard pipeline (`--preset r1/r2`) and scores **rule / cnn / fusion** against `frame,slot_id,occupied` ground truth: accuracy, F1, occupied-count error, flicker, fps | `load_labels`, `score`, `run_mode` |
-| `eval_tracking.py` | Scores the tracker against a CVAT *MOT 1.1* export: MOTA, IDF1, ID switches, FP/FN; `--export-only` writes our tracks for pre-annotation / TrackEval | `run_tracker`, `src.metrics.mot_metrics` |
+| `eval_tracking.py` | Scores the tracker against a CVAT *MOT 1.1* export: MOTA, IDF1, ID switches, FP/FN; `--export-only` writes our tracks for pre-annotation / TrackEval | `run_tracker`, `src.analytics.metrics.mot_metrics` |
 
 </details>
 
@@ -694,10 +722,10 @@ flowchart TB
 </details>
 
 <details>
-<summary><b>🧪 Legacy scripts at the repo root</b> (Phase 1 experiments)</summary>
+<summary><b>🧪 Legacy scripts in <code>archive/legacy_scripts/</code></b> (Phase 1 experiments)</summary>
 <br/>
 
-Kept for reference; the maintained path is `src/` + `tools/`.
+Kept for reference in `archive/legacy_scripts/`; the maintained path is `src/` + `tools/`. They were written to run from the repo root, so they are not maintained after the move.
 
 | Script | What it was for |
 |---|---|
@@ -809,7 +837,7 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows  (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements.txt
 pip install lightgbm             # only for the ML collision mode
-python tools/download_models.py   # aerial detector for the drone video
+python tools/training/download_models.py   # aerial detector for the drone video
 
 # 2. Dashboard
 streamlit run app.py
@@ -837,7 +865,7 @@ the slot maps and hand labels are made for these clips.
 | 🏬 Commercial lot (r1) | [pexels.com/video/14292633](https://www.pexels.com/video/14292633/) | `14292633_3840_2160_30fps.mp4` |
 | 🚁 Drone's eye view (r2) | [pexels.com/video/4196207](https://www.pexels.com/video/4196207/) | `4196207-uhd_3840_2160_24fps.mp4` |
 
-The drone episode also needs its detector: `python tools/download_models.py`. Then `streamlit run app.py`, open the
+The drone episode also needs its detector: `python tools/training/download_models.py`. Then `streamlit run app.py`, open the
 episode and press **Play**. The first play analyses the clip (a few minutes for 4K); every later play replays it at full speed.
 
 **Your own video:**
@@ -871,7 +899,7 @@ episode and press **Play**. The first play analyses the clip (a few minutes for 
    - A dark oil stain or a shadow inside an empty bay can make it read full.
    - On a fast fly-over, the map can still slip by part of a bay far from the start position.
    Fix the map by clicking on the video, then pick it as the slot layout:
-   `python tools/edit_slots.py --video data/temp/my_video.mp4 --config data/cache/auto_slots/<map>.json`
+   `python tools/mapping/edit_slots.py --video data/temp/my_video.mp4 --config data/cache/auto_slots/<map>.json`
    (4 left clicks add a slot, right click deletes one, `S` saves; copy the file to `configs/` to keep it).
 4. "Lane blocked" alerts need a lane zone in the map (`lane_zones`); without one, real footage raises none.
 
@@ -886,9 +914,9 @@ at 1280×720. Free sources: [Pexels](https://www.pexels.com/search/videos/parkin
 
 1. Put a video in `data/raw_videos/`.
 2. **Top-down / drone, mostly-full lot:** generate the map from the parked cars, then check the preview image:
-   `python tools/auto_slots_from_detections.py --video data/raw_videos/my_video.mp4 --out configs/my_slots.json`
+   `python tools/mapping/auto_slots_from_detections.py --video data/raw_videos/my_video.mp4 --out configs/my_slots.json`
 3. **Oblique / pole camera:** add one slot per parked car on top of any hand-traced bays (cars must stay still ≥ 0.5 s; mark roads or kiosks to ignore as `no_slot_zones` in the JSON):
-   `python tools/auto_slots_oblique.py --video data/raw_videos/my_video.mp4 --base configs/my_slots.json --out configs/my_slots.json`
+   `python tools/mapping/auto_slots_oblique.py --video data/raw_videos/my_video.mp4 --base configs/my_slots.json --out configs/my_slots.json`
 4. **Otherwise:** draw the slot polygons by hand with
    `python calibrate_slots.py --video data/raw_videos/my_video.mp4 --output configs/my_slots.json`.
 5. Pass that JSON with `--config`.
@@ -898,11 +926,11 @@ at 1280×720. Free sources: [Pexels](https://www.pexels.com/search/videos/parkin
 <summary>🎓 Training the slot classifier on your camera</summary>
 
 ```bash
-python src/calibrate.py --source <video_or_rtsp_url> --output configs/my_cam.json
-python tools/label_slots_interactive.py --source <video_or_rtsp_url> --config configs/my_cam.json --out my_cam_labels.csv --every-sec 5
-python tools/build_slot_dataset.py --source video --video <video_or_rtsp_url> --config configs/my_cam.json \
+python src/slots/calibrate.py --source <video_or_rtsp_url> --output configs/my_cam.json
+python tools/evaluation/label_slots_interactive.py --source <video_or_rtsp_url> --config configs/my_cam.json --out my_cam_labels.csv --every-sec 5
+python tools/training/build_slot_dataset.py --source video --video <video_or_rtsp_url> --config configs/my_cam.json \
        --labels my_cam_labels.csv --group my_cam --out datasets/slots_mycam
-python tools/finetune_slot_classifier.py --data datasets/slots_mycam --base runs/classify/train/weights/best.pt
+python tools/training/finetune_slot_classifier.py --data datasets/slots_mycam --base runs/classify/train/weights/best.pt
 ```
 </details>
 
@@ -910,8 +938,8 @@ python tools/finetune_slot_classifier.py --data datasets/slots_mycam --base runs
 <summary>💥 Retraining the collision model</summary>
 
 ```bash
-python tools/simulate_trajectories.py      # → data/sim/trajectories.parquet
-python tools/train_collision_model.py      # → models/collision_lgbm.txt + reports/collision_eval.md
+python tools/training/simulate_trajectories.py      # → data/sim/trajectories.parquet
+python tools/training/train_collision_model.py      # → models/collision_lgbm.txt + reports/collision_eval.md
 ```
 </details>
 
@@ -922,17 +950,17 @@ python tools/train_collision_model.py      # → models/collision_lgbm.txt + rep
 following the camera; predictions are hidden so they can't bias you.
 
 ```bash
-python tools/label_slots_interactive.py --preset r2 --out data/gt/r2_occupancy.csv --every-sec 3
-python tools/eval_occupancy.py --preset r2 --labels data/gt/r2_occupancy.csv            # → reports/occupancy_eval_*.md
-python tools/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv --modes rule cnn fusion
+python tools/evaluation/label_slots_interactive.py --preset r2 --out data/gt/r2_occupancy.csv --every-sec 3
+python tools/evaluation/eval_occupancy.py --preset r2 --labels data/gt/r2_occupancy.csv            # → reports/occupancy_eval_*.md
+python tools/evaluation/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv --modes rule cnn fusion
 ```
 
 **Tracking:** box every vehicle in [CVAT](https://github.com/cvat-ai/cvat) (track mode interpolates
 parked cars), export as *MOT 1.1* in the video's native resolution.
 
 ```bash
-python tools/eval_tracking.py --preset r1 --export-only     # optional: our tracks to import into CVAT and correct
-python tools/eval_tracking.py --preset r1 --gt data/gt/r1_gt.txt   # → reports/tracking_eval_*.md (MOTA, IDF1, IDSW)
+python tools/evaluation/eval_tracking.py --preset r1 --export-only     # optional: our tracks to import into CVAT and correct
+python tools/evaluation/eval_tracking.py --preset r1 --gt data/gt/r1_gt.txt   # → reports/tracking_eval_*.md (MOTA, IDF1, IDSW)
 ```
 
 Unlabelled cars count as false positives: label all of them, or limit the range with `--frames 0-149`.
@@ -948,7 +976,7 @@ Unlabelled cars count as false positives: label all of them, or limit the range 
 | `notebooks/01_Phase1_Simulation_Scenarios.ipynb` | The 4 simulated scenarios |
 | `notebooks/02_Phase2_Camera_Motion_GMC.ipynb` | Camera-motion compensation experiments |
 | `notebooks/03_Phase2_FineTuning_PKLot_Drone.ipynb` | Fine-tuning on PKLot / drone data |
-| `Smart_Parking_Tracking_Colab_Kaggle.ipynb` | Run the pipeline on Colab / Kaggle GPUs |
+| `notebooks/Smart_Parking_Tracking_Colab_Kaggle.ipynb` | Run the pipeline on Colab / Kaggle GPUs |
 </details>
 
 ---
@@ -975,7 +1003,7 @@ Unlabelled cars count as false positives: label all of them, or limit the range 
 - [x] Top-down rules for straddling / near-miss / collision (swept-box time-to-contact)
 - [x] Commercial-lot slots traced from the painted bay lines (18 angled bays) + oblique-camera rules (ground-band footprint, homography-stabilised speeds)
 - [x] Auto slot map skips gaps that cross grass islands (no more phantom empty slots)
-- [x] Whole commercial lot covered: 54 parked-car slots from `tools/auto_slots_oblique.py`, YOLO at 1280 px for the far rows
+- [x] Whole commercial lot covered: 54 parked-car slots from `tools/mapping/auto_slots_oblique.py`, YOLO at 1280 px for the far rows
 - [ ] Retrain the slot classifier on PKLot + CNRPark with a **held-out parking lot** for validation
 - [x] Evaluation tooling: occupancy (accuracy, F1, count error) and tracking (MOTA, IDF1) + CI with 46 tests
 - [x] Hand-labelled occupancy on both videos: drone 99.8 %, commercial lot 81.3 % → 87.2 % with far-band tiling ([📊 Results](#-results))
@@ -992,9 +1020,9 @@ Unlabelled cars count as false positives: label all of them, or limit the range 
 
 ## 📊 Results
 
-Occupancy measured against hand-labelled frames ([`data/gt/`](data/gt/)), with the same pipeline and
-settings as the dashboard ([`tools/eval_occupancy.py`](tools/eval_occupancy.py); full reports in
-[`reports/`](reports/)). A slot counts as correct when its displayed state (occupied / free) matches the label.
+Occupancy measured against hand-labelled frames ([`data/gt/`](data/gt)), with the same pipeline and
+settings as the dashboard ([`tools/evaluation/eval_occupancy.py`](tools/evaluation/eval_occupancy.py); full reports in
+[`reports/`](reports)). A slot counts as correct when its displayed state (occupied / free) matches the label.
 
 | Video | Labelled checks | Accuracy | Precision | Recall | Occupied-count error |
 |---|---|---|---|---|---|
@@ -1014,15 +1042,15 @@ What the numbers say:
   (6 in 2,510 and 6 in 812 checks).
 - **Far cars were the weak spot**: 92 of 115 missed occupied slots had *no detection at all* — those
   cars are ~20×15 px at the pipeline's 720p. A bigger model barely helps; running the detector on
-  native-resolution tiles of the far band does (`far_band` in [`src/presets.py`](src/presets.py)).
+  native-resolution tiles of the far band does (`far_band` in [`src/video/presets.py`](src/video/presets.py)).
 - **What is left** is mostly the back row by the shops, where parked cars hide behind each other.
 - **The CNN slot classifier does not transfer** to these cameras (60–91 % vs 87–99.8 % for the
   rules); the rules mode stays the default.
-- The slot map covers 135 slots after 62 were added by hand with [`tools/edit_slots.py`](tools/edit_slots.py);
+- The slot map covers 135 slots after 62 were added by hand with [`tools/mapping/edit_slots.py`](tools/mapping/edit_slots.py);
   the 73 automatic ones only existed where the detector already saw cars, which hid the far-row problem.
 
 **Tracking: do parked cars keep one ID?** Full MOTA / IDF1 needs every car boxed in CVAT
-(not done yet). Without it, [`tools/eval_id_stability.py`](tools/eval_id_stability.py) uses the occupancy
+(not done yet). Without it, [`tools/evaluation/eval_id_stability.py`](tools/evaluation/eval_id_stability.py) uses the occupancy
 labels: a slot occupied in every labelled frame holds the same parked car, so each extra ID it gets is a
 broken track.
 
@@ -1040,7 +1068,7 @@ the tracker hides tracks younger than 0.5 s that sit ≥ 60 % inside an establis
 credited to the vehicle covering it most (with a bonus for the car already parked there).
 Occupancy accuracy is unchanged on both videos.
 
-To reproduce: `python tools/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv`
+To reproduce: `python tools/evaluation/eval_occupancy.py --preset r1 --labels data/gt/r1_occupancy.csv`
 (add `--far-band off` for the "before" row).
 
 ---

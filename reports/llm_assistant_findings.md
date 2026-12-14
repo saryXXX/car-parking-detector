@@ -17,7 +17,7 @@ Free and local, nothing leaves the machine. Change it with `PARKING_LLM_MODEL`.
 ## G1: AI check of collision / near-miss alerts
 
 Data: the 37 NEAR_MISS alerts the pipeline raises on our two real drone videos
-(`tools/record_events.py --preset r1 --same-depth 10` and `--preset r2`). We labelled them
+(`tools/evaluation/record_events.py --preset r1 --same-depth 10` and `--preset r2`). We labelled them
 by eye from the keyframe strips: 36 are false alarms (a car driving past a parked one,
 or perspective) and 1 is a borderline near-miss (r2, car #3 closing in behind car #1).
 Two of the labels are judgement calls: r2 #1/#3 = near_miss, r2 #14/#196 = false_alarm.
@@ -67,7 +67,7 @@ alert it could not run live anyway.
 
 Decision: the check stays in the app as an **experimental, opt-in** setting (off by
 default). It only adds a label and never hides an alert. The full pipeline stays in place
-(keyframes, background worker, verdict column, `tools/eval_llm_review.py`), so a better
+(keyframes, background worker, verdict column, `tools/evaluation/eval_llm_review.py`), so a better
 model can be measured with one command.
 
 Next steps, in order of expected value:
@@ -82,7 +82,7 @@ Next steps, in order of expected value:
 
 ## Geometric check: what replaced G1 as the default
 
-`src/alert_geometry.py` uses no model and no images. From the two cars' tracked boxes
+`src/collision/alert_geometry.py` uses no model and no images. From the two cars' tracked boxes
 between 1 s before and 0.5 s after the alert, it fits their *relative* motion and computes
 the **miss distance**: how far one car would pass from the other if both kept going.
 It works in car widths, uses the box bottom-centre as the ground point (box centre for
@@ -110,7 +110,7 @@ Limits:
 - The real crash (#581) is kept with a miss distance of 0.42 car widths. The false alarms
   it cannot rule out sit at 0.15–0.8, so no threshold separates them cleanly.
 
-Reproduce: `tools/record_events.py` (preset r1 with `--same-depth 10`, then r2 and j1) into
+Reproduce: `tools/evaluation/record_events.py` (preset r1 with `--same-depth 10`, then r2 and j1) into
 `data/events_geo.db`. The labels in `data/gt/llm_review_labels.csv` are matched by video,
 car pair and start time.
 
@@ -135,7 +135,7 @@ Who does what:
 Why a 4B model can do this and not G1: it is text only, the choice is small and
 structured, and every answer can be checked against the rulebook.
 
-**Measured with `tools/eval_llm_decisions.py`** (expected decisions from a plain transcription
+**Measured with `tools/evaluation/eval_llm_decisions.py`** (expected decisions from a plain transcription
 of the rulebook kept in the evaluation script only; full table in
 [`llm_decision_eval.md`](llm_decision_eval.md)). A case is correct when the rule, the priority
 and the action are all right.

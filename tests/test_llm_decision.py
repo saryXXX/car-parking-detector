@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from src import llm_decision, llm_reviewer
-from src.event_log import EventLog
-from src.event_recorder import EventRecorder
-from src.incident_log import IncidentLog
+from src.llm import llm_decision, llm_reviewer
+from src.events.event_log import EventLog
+from src.events.event_recorder import EventRecorder
+from src.analytics.incident_log import IncidentLog
 
 POLICY = llm_decision.DEFAULT_POLICY.read_text(encoding="utf-8")
 

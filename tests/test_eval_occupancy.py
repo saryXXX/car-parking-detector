@@ -1,8 +1,8 @@
-"""Scoring logic of tools/eval_occupancy.py (no video or model needed)."""
+"""Scoring logic of tools/evaluation/eval_occupancy.py (no video or model needed)."""
 
 import pytest
 
-from tools.eval_occupancy import load_labels, score
+from tools.evaluation.eval_occupancy import load_labels, score
 
 
 def test_score_against_labels():
@@ -32,7 +32,7 @@ def test_load_labels(tmp_path):
 
 
 def test_breakdown_by_series_and_size():
-    from tools.eval_occupancy import breakdown, slot_groups
+    from tools.evaluation.eval_occupancy import breakdown, slot_groups
 
     sq = lambda s: [[0, 0], [s, 0], [s, s], [0, s]]
     slots = [{"id": 1, "name": "Slot_A1", "polygon": sq(10)}, {"id": 2, "name": "Slot_M1", "polygon": sq(20)},
